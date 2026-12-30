@@ -2,7 +2,7 @@
   "name": "reread",
   "version": "0.1.0",
   "main": "index.js",
-  "scripts": { "web": "expo start --web", "android": "expo start --android" },
+  "scripts": { "web": "expo start --web", "build": "expo export --platform web", "android": "expo start --android" },
   "dependencies": {
     "@expo/metro-runtime": "~6.1.2",
     "expo": "~54.0.0",

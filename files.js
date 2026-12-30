@@ -35,3 +35,21 @@ export async function openFolder(root) {
     },
   };
 }
+
+export async function openFileList(list) {
+  const json = {}, media = new Map();
+  for (const f of Array.from(list || [])) {
+    const p = (f.webkitRelativePath || f.name).replace(/\\/g, '/');
+    if (f.name.toLowerCase().endsWith('.json')) json[p] = f;
+    else media.set(tail(p), f);
+  }
+  return {
+    files: json,
+    file: n => ({ async: async () => json[n].text() }),
+    url: async uri => {
+      if (!uri) return null;
+      const f = media.get(tail(uri));
+      return f ? URL.createObjectURL(f) : null;
+    },
+  };
+}

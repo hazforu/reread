@@ -4,15 +4,21 @@ A private, local viewer for your Instagram JSON chat exports. Everything stays o
 
 ## Setup
 
-Requires Node.js 20.19+ and Chrome or Edge.
+Requires Node.js 20.19+ and a modern browser (Chrome/Edge for saved folder reopen; Firefox/Safari supported via folder picker fallback).
 
 ```bash
 npm install
 npm run web
 ```
 
+To build a static site for hosting (Vercel, Netlify, GitHub Pages):
+
+```bash
+npm run build
+```
+
 ## Use
 
 1. Unzip your Instagram export (JSON). If split across multiple ZIPs, extract them into one folder.
 2. Open the app, click **Choose export folder**, and pick that folder.
-3. Inside a chat, tap the top avatar/name to search, jump to a date, browse media/reels/links, set a custom avatar or nickname, or change themes and wallpaper.
+3. Tap a message to copy, star, pin, or view its timestamp. Open **Details** for themes, wallpaper, saved messages, media/reels/links, and the **Message on Instagram** shortcut.

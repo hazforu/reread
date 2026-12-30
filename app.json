@@ -1,1 +1,13 @@
-{ "expo": { "name": "Reread", "slug": "reread", "userInterfaceStyle": "dark" } }
+{
+  "expo": {
+    "name": "Reread",
+    "slug": "reread",
+    "userInterfaceStyle": "dark",
+    "icon": "./assets/icon.png",
+    "web": {
+      "name": "Reread",
+      "favicon": "./assets/favicon.png",
+      "backgroundColor": "#090b0e"
+    }
+  }
+}

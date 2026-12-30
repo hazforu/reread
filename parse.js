@@ -30,6 +30,8 @@ export async function readExport(folder) {
         photos: (m.photos || []).map(p => p.uri).filter(Boolean),
         videos: (m.videos || []).map(p => p.uri).filter(Boolean),
         audio: (m.audio_files || []).map(p => p.uri).filter(Boolean),
+        gifs: (m.gifs || []).map(g => g.uri).filter(Boolean),
+        callDuration: typeof m.call_duration === 'number' ? m.call_duration : null,
         link,
         shareOwner: fix(m.share?.original_content_owner || m.share?.profile_share_username || ''),
         shareText: fix(m.share?.share_text || ''),

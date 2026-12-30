@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { FlatList, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { FlatList, Image, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import Chat, { Avatar, useSaved } from './Chat';
-import { load, openFolder, save } from './files';
+import { load, openFileList, openFolder, save } from './files';
 import { guessMe, readExport } from './parse';
 import Icon from './Icon';
 import s from './styles';
@@ -11,7 +11,7 @@ function injectWebStyles() {
   const style = document.createElement('style');
   style.id = 'reread-styles';
   style.textContent = `
-    html, body, #root { height: 100%; margin: 0; background: #000000; color: #f5f5f5; -webkit-font-smoothing: antialiased; }
+    html, body, #root { height: 100%; margin: 0; background: #090b0e; color: #f3f5f7; -webkit-font-smoothing: antialiased; }
     * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #2f2f33 transparent; }
     *::-webkit-scrollbar { width: 6px; height: 6px; }
     *::-webkit-scrollbar-track { background: transparent; }
@@ -41,6 +41,8 @@ function previewText(thread, me) {
   if (m.photos.length === 1) return `${prefix}Sent a photo`;
   if (m.videos.length) return `${prefix}Sent a video`;
   if (m.audio.length) return `${prefix}Sent a voice message`;
+  if (m.gifs?.length) return `${prefix}Sent a GIF`;
+  if (typeof m.callDuration === 'number') return m.callDuration > 0 ? 'Audio call' : 'Missed call';
   if (/instagram\.com\/(?:[^/]+\/)?reel\//.test(m.link)) return `${prefix}Sent a reel`;
   if (/instagram\.com\/(?:[^/]+\/)?(p|tv)\//.test(m.link)) return `${prefix}Sent a post`;
   if (m.link) return `${prefix}Sent a link`;
@@ -97,9 +99,7 @@ export default function App() {
     load('folder').then(setPrevious).catch(() => {});
   }, []);
 
-  const read = async root => {
-    setStatus('Reading your chats…');
-    const folder = await openFolder(root);
+  const applyFolder = async folder => {
     const threads = await readExport(folder);
     if (!threads.length) return setStatus('No chats found. Pick the unzipped JSON export folder.');
     const names = [...new Set(threads.flatMap(t => t.people))];
@@ -110,13 +110,33 @@ export default function App() {
     setStatus('');
   };
 
+  const read = async root => {
+    setStatus('Reading your chats…');
+    await applyFolder(await openFolder(root));
+  };
+
+  const pickFallback = () => new Promise(resolve => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.webkitdirectory = true;
+    input.onchange = () => resolve(input.files?.length ? input.files : null);
+    input.click();
+  });
+
   const guard = fn => () => fn().catch(e => e.name !== 'AbortError' && setStatus('Could not open the folder. ' + e.message));
 
   const choose = guard(async () => {
-    if (!window.showDirectoryPicker) return setStatus('Open this in Chrome or Edge on your laptop.');
-    const root = await window.showDirectoryPicker();
-    await save('folder', root);
-    await read(root);
+    if (window.showDirectoryPicker) {
+      const root = await window.showDirectoryPicker();
+      await save('folder', root);
+      await read(root);
+      return;
+    }
+    const list = await pickFallback();
+    if (!list) return;
+    setStatus('Reading your chats…');
+    await applyFolder(await openFileList(list));
   });
 
   const reopen = guard(async () => {
@@ -145,9 +165,7 @@ export default function App() {
           { backgroundImage: 'radial-gradient(circle at 50% 24%, rgba(131,58,180,0.20), transparent 46%), radial-gradient(circle at 80% 80%, rgba(55,151,240,0.12), transparent 42%)' },
         ]}
       >
-        <View style={[s.logoRing, { backgroundImage: 'linear-gradient(135deg, #405de6, #833ab4 52%, #e1306c)' }]}>
-          <Icon name="logo" size={34} color="#ffffff" strokeWidth={2.2} />
-        </View>
+        <Image source={require('./assets/icon.png')} style={s.logoRing} />
         <Text style={s.hero}>Reread</Text>
         <Text style={s.subtitle}>Your deleted Instagram chats, back in one familiar place.</Text>
         <View style={{ width: '100%', maxWidth: 320, gap: 10, marginTop: 10 }}>
@@ -183,7 +201,7 @@ export default function App() {
     screen = <Chat key={open.id} thread={open} folder={data.folder} me={data.me} back={() => setOpen(null)} />;
   } else {
     screen = (
-      <View style={{ flex: 1, backgroundColor: '#000000' }}>
+      <View style={{ flex: 1, backgroundColor: '#0c1014' }}>
         <View style={s.inboxHeader}>
           <Pressable style={s.meBtn} onPress={() => setPicker(true)}>
             <Text style={s.inboxTitle}>{data.me || 'Inbox'}</Text>

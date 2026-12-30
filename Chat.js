@@ -86,11 +86,11 @@ export function Avatar({ uri, name, size }) {
 export const THEMES = [
   {
     name: 'Classic',
-    bg: '#000000',
-    backdrop: 'radial-gradient(circle at 18% 22%, rgba(55,151,240,0.22), transparent 45%), radial-gradient(circle at 82% 74%, rgba(193,53,132,0.22), transparent 48%)',
+    bg: '#0c1014',
+    backdrop: 'radial-gradient(circle at 18% 22%, rgba(55,151,240,0.20), transparent 45%), radial-gradient(circle at 82% 74%, rgba(193,53,132,0.20), transparent 48%), linear-gradient(180deg, #10151c 0%, #0a0d12 100%)',
     grad: 'linear-gradient(180deg, #3797f0 0%, #6a3df0 48%, #d62976 100%)',
     mine: '#6a3df0',
-    theirs: '#262626',
+    theirs: '#1f252e',
   },
   {
     name: 'Love',
@@ -251,7 +251,64 @@ function Shared({ link, owner, reactions, ringColor, mine, compact, onMenu }) {
   );
 }
 
-function Media({ folder, uri, kind, onOpen, onMenu, style, fit, tile }) {
+const WAVE_BARS = [9, 16, 22, 12, 24, 18, 10, 20, 26, 14, 18, 24, 11, 17, 22, 15, 19, 12, 21, 13];
+
+function formatDuration(sec) {
+  const total = Math.max(0, Math.round(sec || 0));
+  const m = Math.floor(total / 60);
+  const rem = total % 60;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+function VoiceNote({ url }) {
+  const audioRef = useRef(null);
+  const [playing, setPlaying] = useState(false);
+  const [cur, setCur] = useState(0);
+  const [dur, setDur] = useState(0);
+  const toggle = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused) el.play().catch(() => {});
+    else el.pause();
+  };
+  const seek = idx => {
+    const el = audioRef.current;
+    if (!el || !dur) return;
+    el.currentTime = ((idx + 0.5) / WAVE_BARS.length) * dur;
+  };
+  const progress = dur ? cur / dur : 0;
+  return (
+    <View style={s.voiceRow}>
+      {h('audio', {
+        ref: audioRef,
+        src: url,
+        preload: 'metadata',
+        onLoadedMetadata: e => setDur(e.target.duration || 0),
+        onTimeUpdate: e => setCur(e.target.currentTime || 0),
+        onPlay: () => setPlaying(true),
+        onPause: () => setPlaying(false),
+        onEnded: () => { setPlaying(false); setCur(0); },
+        style: { display: 'none' },
+      })}
+      <Pressable style={s.voiceBtn} onPress={toggle}>
+        <Icon name={playing ? 'pause' : 'playFill'} size={13} color="#ffffff" fill="#ffffff" strokeWidth={0.5} />
+      </Pressable>
+      <View style={s.voiceBars}>
+        {WAVE_BARS.map((height, idx) => {
+          const active = idx / WAVE_BARS.length <= progress;
+          return (
+            <Pressable key={idx} onPress={() => seek(idx)} style={{ height: 28, justifyContent: 'center' }}>
+              <View style={[s.voiceBar, { height, backgroundColor: active ? '#ffffff' : 'rgba(255,255,255,0.38)' }]} />
+            </Pressable>
+          );
+        })}
+      </View>
+      <Text style={s.voiceTime}>{formatDuration(playing ? cur : dur)}</Text>
+    </View>
+  );
+}
+
+function Media({ folder, uri, kind, onOpen, onMenu, style, fit, tile, fullscreen }) {
   const [url, setUrl] = useState(undefined);
   useEffect(() => {
     let made, gone = false;
@@ -283,15 +340,36 @@ function Media({ folder, uri, kind, onOpen, onMenu, style, fit, tile }) {
     if (kind === 'audio') return null;
     return <View style={tile ? s.fillTile : (style || s.photo)} />;
   }
-  if (kind === 'audio') return h('audio', { controls: true, src: url, style: { width: 220, height: 36 } });
+  if (kind === 'audio') return <VoiceNote url={url} />;
   if (kind === 'video') {
+    if (tile) {
+      return (
+        <Pressable style={{ width: '100%', height: '100%', cursor: 'pointer' }} onPress={onOpen}>
+          {h('video', {
+            preload: 'metadata',
+            muted: true,
+            src: url,
+            style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block', pointerEvents: 'none' },
+          })}
+          <View style={s.videoTileBadge} pointerEvents="none">
+            <Icon name="playFill" size={11} color="#ffffff" fill="#ffffff" strokeWidth={0.5} />
+          </View>
+        </Pressable>
+      );
+    }
+    if (fullscreen) {
+      return h('video', {
+        controls: true,
+        autoPlay: true,
+        src: url,
+        style: { maxWidth: '100%', maxHeight: '100%', width: '100%', height: '100%', objectFit: 'contain', display: 'block' },
+      });
+    }
     return h('video', {
       controls: true,
       preload: 'metadata',
       src: url,
-      style: tile
-        ? { width: '100%', height: '100%', objectFit: 'cover', display: 'block' }
-        : { width: 230, height: 300, borderRadius: 18, display: 'block', background: '#000' },
+      style: { width: 230, height: 300, borderRadius: 18, display: 'block', background: '#000' },
     });
   }
   return (
@@ -329,6 +407,8 @@ function msgSnippet(m) {
   if (m.photos.length === 1) return 'Photo';
   if (m.videos.length) return 'Video';
   if (m.audio.length) return 'Voice message';
+  if (m.gifs?.length) return 'GIF';
+  if (typeof m.callDuration === 'number') return m.callDuration > 0 ? `Call · ${formatDuration(m.callDuration)}` : 'Missed call';
   if (m.link && IG_MEDIA.test(m.link)) return IG_MEDIA.exec(m.link)[1] === 'reel' ? 'Reel' : 'Post';
   if (m.link) return hostOf(m.link);
   return 'Attachment';
@@ -401,13 +481,18 @@ export default function Chat({ thread, folder, me, back }) {
   const media = useMemo(() => {
     const newest = all.map((m, i) => ({ m, i })).reverse();
     return {
-      media: newest.flatMap(x => [...x.m.photos.map(u => ({ u })), ...x.m.videos.map(u => ({ u, kind: 'video' }))]),
+      media: newest.flatMap(x => [
+        ...x.m.photos.map(u => ({ u, kind: 'photo' })),
+        ...(x.m.gifs || []).map(u => ({ u, kind: 'photo' })),
+        ...x.m.videos.map(u => ({ u, kind: 'video' })),
+      ]),
       play: newest.filter(x => IG_MEDIA.test(x.m.link)),
+      mic: newest.flatMap(x => x.m.audio.map(u => ({ m: x.m, i: x.i, u }))),
       link: newest.filter(x => x.m.link && !IG_MEDIA.test(x.m.link)),
       star: newest.filter(x => saved.has(msgKey(x.m, x.i))),
     };
   }, [all, saved]);
-  const photos = useMemo(() => media.media.filter(x => !x.kind).map(x => x.u), [media]);
+  const isGroup = thread.people.length > 2;
   const pinnedEntry = useMemo(() => {
     if (!pinned) return null;
     const i = all.findIndex((m, idx) => msgKey(m, idx) === pinned);
@@ -572,8 +657,10 @@ export default function Chat({ thread, folder, me, back }) {
           const showDay = i === 0 || m.at - prev.at > 36e5;
           const prevSame = !showDay && prev?.from === m.from;
           const nextSame = next?.from === m.from && next.at - m.at <= 36e5;
-          const onlyMedia = !m.text && !m.link && m.audio.length === 0 && (m.photos.length > 0 || m.videos.length > 0);
-          const hasReel = !!m.link && IG_MEDIA.test(m.link) && m.photos.length === 0 && m.videos.length === 0 && m.audio.length === 0;
+          const gifs = m.gifs || [];
+          const hasCall = typeof m.callDuration === 'number';
+          const onlyMedia = !m.text && !m.link && !hasCall && m.audio.length === 0 && (m.photos.length > 0 || gifs.length > 0 || m.videos.length > 0);
+          const hasReel = !!m.link && IG_MEDIA.test(m.link) && m.photos.length === 0 && gifs.length === 0 && m.videos.length === 0 && m.audio.length === 0;
           const radii = [
             prevSame && (mine ? { borderTopRightRadius: 5 } : { borderTopLeftRadius: 5 }),
             nextSame && (mine ? { borderBottomRightRadius: 5 } : { borderBottomLeftRadius: 5 }),
@@ -582,6 +669,7 @@ export default function Chat({ thread, folder, me, back }) {
           const key = msgKey(m, i);
           const isSaved = saved.has(key);
           const isPinned = pinned === key;
+          const senderName = m.from || displayName;
           return (
             <View key={i} ref={i === win.mark ? marked : null}>
               {showDay && (
@@ -590,10 +678,13 @@ export default function Chat({ thread, folder, me, back }) {
                   {timeLabel(m.at)}
                 </Text>
               )}
-              <View style={[s.line, mine && s.right, { marginTop: showDay ? 0 : prevSame ? 2 : 10 }]}>
+              {isGroup && !mine && !prevSame && (
+                <Text style={s.senderLabel}>{senderName}</Text>
+              )}
+              <View style={[s.line, mine && s.right, { marginTop: showDay ? 0 : prevSame ? 2 : isGroup && !mine ? 6 : 10 }]}>
                 {!mine && (
                   <View style={s.side}>
-                    {!nextSame && <Avatar uri={avatar} name={displayName} size={28} />}
+                    {!nextSame && <Avatar uri={isGroup ? null : avatar} name={isGroup ? senderName : displayName} size={28} />}
                   </View>
                 )}
                 <View style={[s.bubbleWrap, hasReel && { alignItems: mine ? 'flex-end' : 'flex-start', marginBottom: m.reactions && !m.text ? 12 : 2, gap: 4 }]}>
@@ -634,25 +725,47 @@ export default function Chat({ thread, folder, me, back }) {
                       ]}
                     >
                       {m.photos.length > 0 && (
-                        <View style={[m.photos.length > 1 ? s.grid : null, (m.text || m.link) && { marginBottom: 6 }]}>
+                        <View style={[m.photos.length > 1 ? s.grid : null, (m.text || m.link || gifs.length > 0) && { marginBottom: 6 }]}>
                           {m.photos.map((u, k) => (
                             <Media
                               key={`${u}-${k}`}
                               folder={folder}
                               uri={u}
                               style={m.photos.length > 1 ? s.tile : s.photo}
-                              onOpen={() => setFull({ list: m.photos, k })}
+                              onOpen={() => setFull({ list: m.photos.map(p => ({ u: p, kind: 'photo' })), k })}
                               onMenu={() => setStampIdx(showStamp ? -1 : i)}
                             />
                           ))}
                         </View>
                       )}
+                      {gifs.map((u, k) => (
+                        <View key={`${u}-${k}`} style={(m.text || m.link) && { marginBottom: 6 }}>
+                          <Media
+                            folder={folder}
+                            uri={u}
+                            style={s.photo}
+                            onOpen={() => setFull({ list: gifs.map(g => ({ u: g, kind: 'photo' })), k })}
+                            onMenu={() => setStampIdx(showStamp ? -1 : i)}
+                          />
+                        </View>
+                      ))}
                       {m.videos.map((u, k) => (
                         <View key={`${u}-${k}`} style={(m.text || m.link) && { marginBottom: 6 }}>
                           <Media folder={folder} uri={u} kind="video" />
                         </View>
                       ))}
                       {m.audio.map((u, k) => <Media key={`${u}-${k}`} folder={folder} uri={u} kind="audio" />)}
+                      {hasCall && (
+                        <View style={s.callRow}>
+                          <View style={[s.callIcon, m.callDuration === 0 && { backgroundColor: 'rgba(255,82,82,0.22)' }]}>
+                            <Icon name="phone" size={15} color={m.callDuration === 0 ? '#ff6b6b' : '#ffffff'} />
+                          </View>
+                          <View>
+                            <Text style={s.callText}>{m.callDuration > 0 ? 'Audio call' : 'Missed call'}</Text>
+                            {m.callDuration > 0 && <Text style={s.callSub}>{formatDuration(m.callDuration)}</Text>}
+                          </View>
+                        </View>
+                      )}
                       {!!m.text && (
                         <Pressable onPress={() => setStampIdx(showStamp ? -1 : i)} style={{ cursor: 'auto' }}>
                           <Text style={[s.text, { userSelect: 'text' }, !mine && { color: '#f5f5f5' }]}>{m.text}</Text>
@@ -809,7 +922,11 @@ export default function Chat({ thread, folder, me, back }) {
               <View style={s.emptyTab}>
                 <Icon name={tab} size={32} color="#3a3a3c" />
                 <Text style={s.dim}>
-                  {tab === 'star' ? 'Tap any message to star or pin it' : 'Nothing shared in this tab'}
+                  {tab === 'star'
+                    ? 'Tap any message to star or pin it'
+                    : tab === 'mic'
+                      ? 'No voice messages in this chat'
+                      : 'Nothing shared in this tab'}
                 </Text>
               </View>
             ) : (
@@ -823,8 +940,25 @@ export default function Chat({ thread, folder, me, back }) {
                         kind={x.kind}
                         tile
                         style={s.fillTile}
-                        onOpen={() => setFull({ list: photos, k: Math.max(0, photos.indexOf(x.u)) })}
+                        onOpen={() => setFull({ list: media.media, k: idx })}
                       />
+                    </View>
+                  ))}
+                  {tab === 'mic' && media.mic.slice(0, count / 6).map(({ m, i, u }, idx) => (
+                    <View key={`${u}-${idx}`} style={s.audioCard}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
+                          <Avatar uri={m.from === me ? null : (isGroup ? null : avatar)} name={m.from === me ? me : (m.from || displayName)} size={28} />
+                          <Text style={s.threadName} numberOfLines={1}>{m.from === me ? 'You' : (m.from || displayName)}</Text>
+                        </View>
+                        <Text style={s.muted}>{fullDay(m.at)}</Text>
+                      </View>
+                      <View style={s.audioPlayerBox}>
+                        <Media folder={folder} uri={u} kind="audio" />
+                      </View>
+                      <Pressable onPress={() => jump(i)} style={{ alignSelf: 'flex-end' }}>
+                        <Text style={s.jumpLink}>Jump to message</Text>
+                      </Pressable>
                     </View>
                   ))}
                   {(tab === 'play' || tab === 'link') && media[tab].slice(0, count / 6).map(({ m, i }) => (
@@ -870,40 +1004,39 @@ export default function Chat({ thread, folder, me, back }) {
         <View style={s.overlay}>
           <View style={s.searchBarTop}>
             <Pressable style={s.iconBtn} onPress={() => setView(null)}>
-              <Icon name="back" size={24} />
+              <Icon name="arrowLeft" size={21} />
             </Pressable>
             <View style={[s.searchWrap, { flex: 1, marginHorizontal: 0, marginBottom: 0 }]}>
-              <Icon name="search" size={16} color="#8e8e8e" />
+              <Icon name="search" size={16} color="#7c8594" />
               <TextInput
                 autoFocus
                 style={s.searchInput}
-                placeholder="Search in conversation"
-                placeholderTextColor="#8e8e8e"
+                placeholder="Search"
+                placeholderTextColor="#7c8594"
                 value={query}
                 onChangeText={setQuery}
               />
               {!!query && (
                 <Pressable onPress={() => setQuery('')}>
-                  <Icon name="close" size={16} color="#8e8e8e" />
+                  <Icon name="close" size={16} color="#7c8594" />
                 </Pressable>
               )}
             </View>
           </View>
-          <View style={s.dateRow}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Icon name="calendar" size={18} color="#a8a8a8" />
-              <Text style={s.dim}>Jump to date</Text>
-            </View>
+          <View style={s.dateStrip}>
+            <Icon name="calendar" size={16} color="#8f98a6" />
+            <Text style={s.dateStripText}>Jump to date</Text>
+            <Icon name="chevronRight" size={16} color="#7c8594" />
             {h('input', {
               type: 'date',
               style: {
+                position: 'absolute',
+                inset: 0,
+                opacity: 0,
+                width: '100%',
+                height: '100%',
+                cursor: 'pointer',
                 colorScheme: 'dark',
-                background: '#1c1c1e',
-                color: '#f5f5f5',
-                border: '1px solid #2c2c2e',
-                borderRadius: 8,
-                padding: '5px 8px',
-                fontSize: 13,
               },
               onChange: e => {
                 const t = new Date(e.target.value + 'T00:00').getTime();
@@ -914,24 +1047,36 @@ export default function Chat({ thread, folder, me, back }) {
             })}
           </View>
           <ScrollView>
-            {!!query && !hits.length && (
+            {!query ? (
               <View style={s.emptyTab}>
-                <Icon name="search" size={30} color="#3a3a3c" />
-                <Text style={s.dim}>No messages matched "{query}"</Text>
+                <Text style={s.muted}>Search messages in this chat</Text>
               </View>
-            )}
-            {hits.map(i => (
-              <Pressable key={i} style={s.hitRow} onPress={() => jump(i)}>
-                <Avatar uri={all[i].from === me ? null : avatar} name={all[i].from === me ? me : displayName} size={36} />
-                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
-                    <Text style={s.threadName} numberOfLines={1}>{all[i].from === me ? 'You' : displayName}</Text>
-                    <Text style={s.muted}>{fullDay(all[i].at)}</Text>
+            ) : (
+              <>
+                {hits.length > 0 && (
+                  <Text style={s.searchCount}>
+                    {hits.length >= 200 ? '200+' : hits.length} {hits.length === 1 ? 'match' : 'matches'}
+                  </Text>
+                )}
+                {!hits.length && (
+                  <View style={s.emptyTab}>
+                    <Text style={s.muted}>No results for "{query}"</Text>
                   </View>
-                  <HighlightText text={all[i].text} query={query} style={s.threadPreview} />
-                </View>
-              </Pressable>
-            ))}
+                )}
+                {hits.map(i => (
+                  <Pressable key={i} style={s.hitRow} onPress={() => jump(i)}>
+                    <Avatar uri={all[i].from === me ? null : (isGroup ? null : avatar)} name={all[i].from === me ? me : (all[i].from || displayName)} size={38} />
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
+                        <Text style={s.threadName} numberOfLines={1}>{all[i].from === me ? 'You' : (all[i].from || displayName)}</Text>
+                        <Text style={s.muted}>{fullDay(all[i].at)}</Text>
+                      </View>
+                      <HighlightText text={all[i].text} query={query} style={s.threadPreview} />
+                    </View>
+                  </Pressable>
+                ))}
+              </>
+            )}
           </ScrollView>
         </View>
       )}
@@ -998,9 +1143,11 @@ export default function Chat({ thread, folder, me, back }) {
           </View>
           {full && (
             <Media
-              key={full.list[full.k]}
+              key={`${full.list[full.k].u}-${full.k}`}
               folder={folder}
-              uri={full.list[full.k]}
+              uri={full.list[full.k].u}
+              kind={full.list[full.k].kind}
+              fullscreen
               fit="contain"
               style={s.wall}
               onOpen={() => setFull(null)}
