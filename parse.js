@@ -1,0 +1,44 @@
+export function fix(s) {
+  if (!s || /[^\u0000-\u00ff]/.test(s)) return s || '';
+  try {
+    return decodeURIComponent(Array.from(s, c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')).join(''));
+  } catch { return s; }
+}
+
+export async function readExport(folder) {
+  const names = Object.keys(folder.files).filter(n => /(?:^|\/)message_\d+\.json$/.test(n));
+  const threads = {};
+  for (const name of names) {
+    let data;
+    try {
+      data = JSON.parse(await folder.file(name).async('string'));
+    } catch { continue; }
+    if (!data || !Array.isArray(data.messages)) continue;
+    const start = name.lastIndexOf('messages/');
+    const end = name.lastIndexOf('/');
+    const id = start >= 0 ? name.slice(start, end) : name.slice(0, end);
+    const t = threads[id] || (threads[id] = {
+      id, title: fix(data.title) || 'Unknown',
+      people: (data.participants || []).map(p => fix(p.name)).filter(Boolean), messages: [],
+    });
+    for (const m of data.messages) {
+      t.messages.push({
+        from: fix(m.sender_name), at: m.timestamp_ms || 0, text: fix(m.content),
+        photos: (m.photos || []).map(p => p.uri).filter(Boolean),
+        videos: (m.videos || []).map(p => p.uri).filter(Boolean),
+        audio: (m.audio_files || []).map(p => p.uri).filter(Boolean),
+        link: m.share?.link || '',
+        reactions: (m.reactions || []).map(r => fix(r.reaction)).join(''),
+      });
+    }
+  }
+  const list = Object.values(threads);
+  list.forEach(t => t.messages.sort((a, b) => a.at - b.at));
+  return list.sort((a, b) => (b.messages.at(-1)?.at || 0) - (a.messages.at(-1)?.at || 0));
+}
+
+export function guessMe(threads) {
+  const count = {};
+  threads.forEach(t => t.people.forEach(p => (count[p] = (count[p] || 0) + 1)));
+  return Object.keys(count).sort((a, b) => count[b] - count[a])[0];
+}
