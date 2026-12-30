@@ -4,18 +4,41 @@ import { load, save } from './files';
 import s from './styles';
 import Icon from './Icon';
 
-const STEP = 80, MAX = 400;
+const STEP = 80;
+const MAX = 400;
 const IG_MEDIA = /instagram\.com\/(?:[^/]+\/)?(reel|p|tv)\/([\w-]+)/;
-const day = at => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-const time = at => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+const AVATAR_GRADS = [
+  ['#405de6', '#c13584'],
+  ['#00b4db', '#0083b0'],
+  ['#f953c6', '#b91d73'],
+  ['#f7971e', '#ff5858'],
+  ['#5b51d8', '#833ab4'],
+  ['#11998e', '#38ef7d'],
+];
 
-export function pickImage(done) {
+const dayLabel = at => new Date(at).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+const fullDay = at => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+const timeLabel = at => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+
+function gradFor(name) {
+  let n = 0;
+  for (let i = 0; i < (name || '').length; i++) n = (n + name.charCodeAt(i)) % AVATAR_GRADS.length;
+  return AVATAR_GRADS[n];
+}
+
+function hostOf(link) {
+  try { return new URL(link).hostname.replace(/^www\./, ''); }
+  catch { return link; }
+}
+
+function pickImage(done) {
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = 'image/*';
   input.onchange = () => input.files[0] && done(input.files[0]);
   input.click();
 }
+
 export function useSaved(key) {
   const [url, setUrl] = useState(null);
   const current = useRef(null);
@@ -36,7 +59,10 @@ export function useSaved(key) {
       .catch(() => {});
     return () => {
       gone = true;
-      if (current.current) { URL.revokeObjectURL(current.current); current.current = null; }
+      if (current.current) {
+        URL.revokeObjectURL(current.current);
+        current.current = null;
+      }
     };
   }, [key]);
   return [
@@ -46,15 +72,181 @@ export function useSaved(key) {
   ];
 }
 
-function Shared({ link }) {
-  const [show, setShow] = useState(false);
-  const code = link.match(IG_MEDIA);
+export function Avatar({ uri, name, size }) {
+  if (uri) return <Image source={{ uri }} style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: '#1c1c1e' }} />;
+  const [a, b] = gradFor(name);
+  const letter = (name || '?').trim()[0]?.toUpperCase() || '?';
   return (
-    <View style={{ gap: 6 }}>
-      {code && (show
-        ? h('iframe', { src: `https://www.instagram.com/${code[1]}/${code[2]}/embed`, style: { width: 260, height: 460, border: 0, borderRadius: 14 }, allowFullScreen: true })
-        : <Pressable style={s.button} onPress={() => setShow(true)}><Text style={s.text}>▶ Show preview</Text></Pressable>)}
-      <Text style={s.link} onPress={() => Linking.openURL(link)}>Open in Instagram</Text>
+    <View style={[s.blank, { width: size, height: size, borderRadius: size / 2, backgroundImage: `linear-gradient(135deg, ${a}, ${b})` }]}>
+      <Text style={[s.blankText, { fontSize: Math.round(size * 0.42) }]}>{letter}</Text>
+    </View>
+  );
+}
+
+export const THEMES = [
+  {
+    name: 'Classic',
+    bg: '#000000',
+    backdrop: 'radial-gradient(circle at 18% 22%, rgba(55,151,240,0.22), transparent 45%), radial-gradient(circle at 82% 74%, rgba(193,53,132,0.22), transparent 48%)',
+    grad: 'linear-gradient(180deg, #3797f0 0%, #6a3df0 48%, #d62976 100%)',
+    mine: '#6a3df0',
+    theirs: '#262626',
+  },
+  {
+    name: 'Love',
+    bg: '#34053a',
+    backdrop: 'radial-gradient(circle at 22% 18%, rgba(255,46,151,0.34), transparent 44%), radial-gradient(circle at 78% 76%, rgba(180,30,190,0.36), transparent 48%), linear-gradient(180deg, #4b074c 0%, #24032c 100%)',
+    grad: 'linear-gradient(135deg, #ff2a7f 0%, #e12676 100%)',
+    mine: '#ff237f',
+    theirs: '#572863',
+    hearts: true,
+  },
+  {
+    name: 'Ocean',
+    bg: '#051d33',
+    backdrop: 'radial-gradient(circle at 16% 20%, rgba(0,198,255,0.28), transparent 46%), radial-gradient(circle at 86% 78%, rgba(0,114,255,0.28), transparent 50%), linear-gradient(180deg, #072947 0%, #041526 100%)',
+    grad: 'linear-gradient(180deg, #00b4ff 0%, #0072ff 60%, #1d4ed8 100%)',
+    mine: '#0072ff',
+    theirs: '#143957',
+  },
+  {
+    name: 'Sunset',
+    bg: '#28100a',
+    backdrop: 'radial-gradient(circle at 18% 22%, rgba(255,154,60,0.30), transparent 46%), radial-gradient(circle at 84% 76%, rgba(230,57,70,0.28), transparent 48%), linear-gradient(180deg, #3b170c 0%, #1c0a07 100%)',
+    grad: 'linear-gradient(180deg, #ff9f43 0%, #ff5e3a 55%, #d63031 100%)',
+    mine: '#ff5e3a',
+    theirs: '#4a2117',
+  },
+  {
+    name: 'Forest',
+    bg: '#082419',
+    backdrop: 'radial-gradient(circle at 18% 22%, rgba(46,196,182,0.26), transparent 46%), radial-gradient(circle at 82% 76%, rgba(16,185,129,0.26), transparent 48%), linear-gradient(180deg, #0b3324 0%, #051811 100%)',
+    grad: 'linear-gradient(180deg, #12b886 0%, #0ca678 55%, #087f5b 100%)',
+    mine: '#0ca678',
+    theirs: '#183f30',
+  },
+  {
+    name: 'Mono',
+    bg: '#141416',
+    backdrop: 'radial-gradient(circle at 20% 24%, rgba(255,255,255,0.08), transparent 45%), radial-gradient(circle at 80% 76%, rgba(160,160,170,0.07), transparent 45%)',
+    grad: 'linear-gradient(180deg, #5a5a60 0%, #3e3e42 100%)',
+    mine: '#48484a',
+    theirs: '#262629',
+  },
+];
+
+function LoveHearts() {
+  const spots = [
+    { x: 18, y: 12, s: 54, o: 0.24 },
+    { x: 76, y: 18, s: 38, o: 0.16 },
+    { x: 34, y: 36, s: 66, o: 0.22 },
+    { x: 84, y: 48, s: 46, o: 0.18 },
+    { x: 14, y: 66, s: 74, o: 0.20 },
+    { x: 64, y: 74, s: 52, o: 0.24 },
+    { x: 42, y: 88, s: 40, o: 0.16 },
+  ];
+  return (
+    <View style={s.wall} pointerEvents="none">
+      {spots.map((p, idx) => h(
+        'svg',
+        {
+          key: idx,
+          viewBox: '0 0 24 24',
+          width: p.s,
+          height: p.s,
+          style: {
+            position: 'absolute',
+            left: `${p.x}%`,
+            top: `${p.y}%`,
+            opacity: p.o,
+            filter: 'blur(3px)',
+            transform: 'translate(-50%, -50%)',
+          },
+        },
+        h('path', {
+          d: 'M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z',
+          fill: '#e855c4',
+        }),
+      ))}
+    </View>
+  );
+}
+
+function Shared({ link, owner, reactions, ringColor, mine, compact }) {
+  const [show, setShow] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const code = link.match(IG_MEDIA);
+  if (!code) {
+    return (
+      <Pressable style={s.linkCard} onPress={() => Linking.openURL(link)}>
+        <View style={s.linkIconBox}><Icon name="link" size={16} color="#ffffff" /></View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={s.linkHost} numberOfLines={1}>{hostOf(link)}</Text>
+          <Text style={s.linkUrl} numberOfLines={1}>{link}</Text>
+        </View>
+      </Pressable>
+    );
+  }
+  const kind = code[1] === 'reel' ? 'Reel' : code[1] === 'tv' ? 'IGTV' : 'Post';
+  const [a, b] = gradFor(owner || code[2]);
+  const copy = () => {
+    navigator.clipboard?.writeText(link).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1400);
+  };
+  const card = (
+    <View style={s.reelOuter}>
+      <View
+        style={[
+          s.reelCard,
+          compact && { width: '100%', height: 320 },
+          !show && { backgroundImage: `linear-gradient(155deg, ${a}88 0%, #24182c 52%, ${b}77 100%)` },
+        ]}
+      >
+        {show ? (
+          h('iframe', {
+            src: `https://www.instagram.com/${code[1]}/${code[2]}/embed`,
+            style: { width: '100%', height: '100%', border: 0, background: '#000', display: 'block' },
+            allowFullScreen: true,
+          })
+        ) : (
+          <Pressable style={{ flex: 1 }} onPress={() => setShow(true)}>
+            <View style={[s.reelScrimTop, { backgroundImage: 'linear-gradient(180deg, rgba(0,0,0,0.45) 0%, transparent 100%)' }]} pointerEvents="none" />
+            <View style={[s.reelScrimBottom, { backgroundImage: 'linear-gradient(0deg, rgba(0,0,0,0.48) 0%, transparent 100%)' }]} pointerEvents="none" />
+            <View style={s.reelTop}>
+              <Avatar name={owner || 'R'} size={24} />
+              <Text style={s.reelOwner} numberOfLines={1}>{owner || `Instagram ${kind}`}</Text>
+            </View>
+            <View style={s.reelCenter}>
+              <Icon name="playFill" size={42} color="#ffffff" fill="#ffffff" strokeWidth={0.5} />
+            </View>
+            <View style={s.reelBottom}>
+              <View style={s.reelBadge}>
+                <Icon name="playFill" size={12} color="#1a1a1a" fill="#1a1a1a" strokeWidth={0.5} />
+              </View>
+            </View>
+          </Pressable>
+        )}
+      </View>
+      {!!reactions && (
+        <View style={[s.reelReaction, { borderColor: ringColor || '#000000' }]}>
+          <Text style={s.reactionText}>{reactions}</Text>
+        </View>
+      )}
+    </View>
+  );
+  if (compact) return card;
+  return (
+    <View style={[s.reelRow, !mine && { flexDirection: 'row-reverse' }]}>
+      <View style={s.reelSide}>
+        <Pressable style={s.reelSideBtn} onPress={() => Linking.openURL(link)}>
+          <Icon name="send" size={15} color="#ffffff" />
+        </Pressable>
+        <Pressable style={s.reelSideBtn} onPress={copy}>
+          <Icon name={copied ? 'check' : 'copy'} size={15} color={copied ? '#34d399' : '#ffffff'} />
+        </Pressable>
+      </View>
+      {card}
     </View>
   );
 }
@@ -72,27 +264,60 @@ function Media({ folder, uri, kind, onOpen, style, fit, tile }) {
       .catch(() => { if (!gone) setUrl(null); });
     return () => { gone = true; if (made) URL.revokeObjectURL(made); };
   }, [folder, uri]);
-  if (url === null) return <Text style={s.dim}>File not in export</Text>;
+  if (url === null) {
+    if (tile) {
+      return (
+        <View style={[s.fillTile, { alignItems: 'center', justifyContent: 'center', backgroundColor: '#161618' }]}>
+          <Icon name="image" size={20} color="#525256" />
+        </View>
+      );
+    }
+    return (
+      <View style={s.missingBox}>
+        <Icon name="image" size={20} color="#737373" />
+        <Text style={s.muted}>File not in export</Text>
+      </View>
+    );
+  }
   if (url === undefined) {
     if (kind === 'audio') return null;
     return <View style={tile ? s.fillTile : (style || s.photo)} />;
   }
-  if (kind === 'audio') return h('audio', { controls: true, src: url });
-  if (kind === 'video') return h('video', { controls: true, preload: 'metadata', src: url, style: tile ? { width: '100%', aspectRatio: '1', objectFit: 'cover' } : { width: 220, height: 300, borderRadius: 18 } });
+  if (kind === 'audio') return h('audio', { controls: true, src: url, style: { width: 220, height: 36 } });
+  if (kind === 'video') {
+    return h('video', {
+      controls: true,
+      preload: 'metadata',
+      src: url,
+      style: tile
+        ? { width: '100%', height: '100%', objectFit: 'cover', display: 'block' }
+        : { width: 230, height: 300, borderRadius: 18, display: 'block', background: '#000' },
+    });
+  }
   return (
-    <Pressable style={fit && s.wall} onPress={onOpen}>
+    <Pressable style={fit ? s.wall : { cursor: 'pointer' }} onPress={onOpen}>
       <Image source={{ uri: url }} style={style || s.photo} resizeMode={fit || 'cover'} />
     </Pressable>
   );
 }
 
-const THEMES = [
-  { name: 'Dusk', bg: '#62688a', mine2: '#6f8cff', mine: '#7ea6ff', theirs: '#30303f' },
-  { name: 'Pink', bg: '#2a0038', mine2: '#c81ec0', mine: '#ff237f', theirs: '#5a2a68' },
-  { name: 'Midnight', bg: '#000000', mine2: '#3b6df0', mine: '#6a3df0', theirs: '#262628' },
-  { name: 'Ocean', bg: '#04182b', mine2: '#00b3c7', mine: '#0a7cff', theirs: '#17344f' },
-  { name: 'Forest', bg: '#0c1f17', mine2: '#4a9e3f', mine: '#1f8f5f', theirs: '#213b30' },
-];
+function HighlightText({ text, query, style }) {
+  const q = query.trim();
+  if (!q) return <Text style={style} numberOfLines={2}>{text}</Text>;
+  const lower = text.toLowerCase();
+  const idx = lower.indexOf(q.toLowerCase());
+  if (idx < 0) return <Text style={style} numberOfLines={2}>{text}</Text>;
+  const before = text.slice(0, idx);
+  const match = text.slice(idx, idx + q.length);
+  const after = text.slice(idx + q.length);
+  return (
+    <Text style={style} numberOfLines={2}>
+      {before}
+      <Text style={s.hitMatch}>{match}</Text>
+      {after}
+    </Text>
+  );
+}
 
 export default function Chat({ thread, folder, me, back }) {
   const all = thread.messages;
@@ -103,6 +328,7 @@ export default function Chat({ thread, folder, me, back }) {
   const [themes, setThemes] = useState(false);
   const [tab, setTab] = useState('media');
   const [naming, setNaming] = useState(false);
+  const [stampIdx, setStampIdx] = useState(-1);
   const [user, setUser] = useState(() => localStorage.getItem('user:' + thread.id) || '');
   const [count, setCount] = useState(60);
   const [theme, setTheme] = useState(() => THEMES[Number(localStorage.getItem('theme:' + thread.id))] || THEMES[0]);
@@ -110,7 +336,9 @@ export default function Chat({ thread, folder, me, back }) {
   const [nick, setNick] = useState(() => localStorage.getItem('nick:' + thread.id) || thread.title);
   const [avatar, pickAvatar] = useSaved('avatar:' + thread.id);
   const [wall, pickWall, clearWall] = useSaved('wall:' + thread.id);
-  const scroll = useRef(null), marked = useRef(null), goTo = useRef('end');
+  const scroll = useRef(null);
+  const marked = useRef(null);
+  const goTo = useRef('end');
 
   useLayoutEffect(() => {
     if (!goTo.current) return;
@@ -119,19 +347,30 @@ export default function Chat({ thread, folder, me, back }) {
     goTo.current = null;
   }, [win]);
 
+  useEffect(() => {
+    if (!full) return;
+    const onKey = e => {
+      if (e.key === 'Escape') setFull(null);
+      else if (e.key === 'ArrowRight' && full.list.length > 1) {
+        setFull(f => f && { ...f, k: (f.k + 1) % f.list.length });
+      } else if (e.key === 'ArrowLeft' && full.list.length > 1) {
+        setFull(f => f && { ...f, k: (f.k - 1 + f.list.length) % f.list.length });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [full]);
+
   const hits = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return [];
     const out = [];
-    for (let i = all.length - 1; i >= 0 && out.length < 200; i--) if (all[i].text.toLowerCase().includes(q)) out.push(i);
+    for (let i = all.length - 1; i >= 0 && out.length < 200; i--) {
+      if (all[i].text.toLowerCase().includes(q)) out.push(i);
+    }
     return out;
   }, [all, query]);
 
-  const jump = i => {
-    goTo.current = 'mark';
-    setWin({ from: Math.max(0, i - STEP / 2), to: Math.min(all.length, i + STEP / 2), mark: i });
-    setView(null);
-  };
   const media = useMemo(() => {
     const newest = all.map((m, i) => ({ m, i })).reverse();
     return {
@@ -141,20 +380,33 @@ export default function Chat({ thread, folder, me, back }) {
     };
   }, [all]);
   const photos = useMemo(() => media.media.filter(x => !x.kind).map(x => x.u), [media]);
-  const saveUser = v => { const u = v.replace(/[^\w.]/g, ''); setUser(u); localStorage.setItem('user:' + thread.id, u); };
-  const action = (icon, label, onPress) => (
-    <Pressable style={s.action} onPress={onPress}><Icon name={icon} /><Text style={s.text}>{label}</Text></Pressable>
-  );
-  const item = (icon, label, sublabel, onPress) => (
-    <Pressable style={s.item} onPress={onPress}>
-      <Icon name={icon} />
-      <View><Text style={s.itemText}>{label}</Text><Text style={s.dim}>{sublabel}</Text></View>
-    </Pressable>
-  );
-  const choose = k => { setTheme(THEMES[k]); localStorage.setItem('theme:' + thread.id, k); clearWall(); setThemes(false); };
-  const button = (label, onPress, on) => (
-    <Pressable key={label} style={[s.button, on && { backgroundColor: theme.mine }]} onPress={onPress}><Text style={s.text}>{label}</Text></Pressable>
-  );
+
+  const jump = i => {
+    goTo.current = 'mark';
+    setStampIdx(i);
+    setWin({ from: Math.max(0, i - STEP / 2), to: Math.min(all.length, i + STEP / 2), mark: i });
+    setView(null);
+  };
+
+  const saveUser = v => {
+    const u = v.replace(/[^\w.]/g, '');
+    setUser(u);
+    localStorage.setItem('user:' + thread.id, u);
+  };
+  const rename = v => {
+    setNick(v);
+    localStorage.setItem('nick:' + thread.id, v);
+  };
+  const choose = k => {
+    setTheme(THEMES[k]);
+    localStorage.setItem('theme:' + thread.id, String(k));
+    clearWall();
+  };
+  const openThemes = () => {
+    setView(null);
+    setThemes(true);
+  };
+
   const onScroll = ({ nativeEvent: e }) => {
     const top = e.contentOffset.y;
     const bottom = e.contentSize.height - top - e.layoutMeasurement.height;
@@ -162,145 +414,473 @@ export default function Chat({ thread, folder, me, back }) {
       const node = scroll.current?.getScrollableNode?.();
       if (node && node.scrollTop < 1) node.scrollTop = 1;
       const from = Math.max(0, win.from - STEP);
-      setWin({ ...win, from, to: Math.min(win.to, from + MAX) });
+      setWin(w => ({ ...w, from, to: Math.min(w.to, from + MAX) }));
     } else if (bottom < 600 && win.to < all.length) {
       const to = Math.min(all.length, win.to + STEP);
-      setWin({ ...win, to, from: Math.max(win.from, to - MAX) });
+      setWin(w => ({ ...w, to, from: Math.max(w.from, to - MAX) }));
     }
   };
-  const rename = v => { setNick(v); localStorage.setItem('nick:' + thread.id, v); };
-  const face = size => avatar
-    ? <Image source={{ uri: avatar }} style={{ width: size, height: size, borderRadius: size / 2 }} />
-    : <View style={[s.blank, { width: size, height: size, borderRadius: size / 2 }]}><Text style={s.text}>{(nick || thread.title || '?')[0]}</Text></View>;
+
+  const displayName = nick || thread.title;
+
+  const action = (icon, label, onPress) => (
+    <Pressable style={s.actionBtn} onPress={onPress}>
+      <View style={s.actionCircle}><Icon name={icon} size={20} /></View>
+      <Text style={s.actionLabel}>{label}</Text>
+    </Pressable>
+  );
+
+  const menuItem = (icon, label, sublabel, onPress) => (
+    <Pressable style={s.menuItem} onPress={onPress}>
+      <Icon name={icon} size={22} />
+      <View style={{ flex: 1 }}>
+        <Text style={s.menuItemText}>{label}</Text>
+        <Text style={s.menuItemSub}>{sublabel}</Text>
+      </View>
+      <Icon name="chevronRight" size={18} color="#525256" />
+    </Pressable>
+  );
 
   return (
-    <View style={[s.chat, { backgroundColor: theme.bg, backgroundImage: `radial-gradient(circle at 15% 30%, ${theme.mine}33, transparent 35%), radial-gradient(circle at 85% 70%, ${theme.mine2}2b, transparent 40%), linear-gradient(180deg, transparent 40%, #00000099)` }]}>
-      {wall && <Image source={{ uri: wall }} style={s.wall} />}
-      <ScrollView ref={scroll} onScroll={onScroll} scrollEventThrottle={32} contentContainerStyle={{ flexGrow: 1 }}>
-        <Pressable style={{ flexGrow: 1, paddingTop: 120, paddingBottom: 10, cursor: 'auto' }} delayLongPress={500} onLongPress={() => setThemes(true)}>
-          {all.slice(win.from, win.to).map((m, n) => {
-            const i = win.from + n, mine = m.from === me;
-            const lastOfRun = all[i + 1]?.from !== m.from;
-            return (
-              <View key={i} ref={i === win.mark ? marked : null}>
-                {(i === 0 || m.at - all[i - 1].at > 36e5) && <Text style={s.day}>{i === 0 || day(all[i - 1].at) !== day(m.at) ? day(m.at) + ', ' : ''}{time(m.at)}</Text>}
-                <View style={[s.line, mine && s.right]}>
-                  {!mine && <View style={s.side}>{lastOfRun && face(28)}</View>}
-                  <View style={[s.bubble, { backgroundColor: mine ? theme.mine : theme.theirs },
-                    mine && { backgroundImage: `linear-gradient(180deg, ${theme.mine2}, ${theme.mine})`, backgroundAttachment: 'fixed' }, i === win.mark && s.marked,
-                    all[i - 1]?.from === m.from && m.at - all[i - 1].at <= 36e5 && (mine ? { borderTopRightRadius: 5 } : { borderTopLeftRadius: 5 }),
-                    !lastOfRun && all[i + 1]?.at - m.at <= 36e5 && (mine ? { borderBottomRightRadius: 5 } : { borderBottomLeftRadius: 5 })]}>
-                    {m.photos.length > 0 && (
-                      <View style={m.photos.length > 1 && s.grid}>
-                        {m.photos.map((u, k) => <Media key={`${u}-${k}`} folder={folder} uri={u} style={m.photos.length > 1 && s.tile} onOpen={() => setFull({ list: m.photos, k })} />)}
-                      </View>
-                    )}
-                    {m.videos.map((u, k) => <Media key={`${u}-${k}`} folder={folder} uri={u} kind="video" />)}
-                    {m.audio.map((u, k) => <Media key={`${u}-${k}`} folder={folder} uri={u} kind="audio" />)}
-                    {!!m.text && <Text style={s.text}>{m.text}</Text>}
-                    {!!m.link && <Shared link={m.link} />}
-                    {!!m.reactions && <Text style={s.stamp}>{m.reactions}</Text>}
-                  </View>
-                </View>
-              </View>
-            );
-          })}
+    <View style={[s.chat, { backgroundColor: theme.bg }]}>
+      {!wall && <View style={[s.wall, { backgroundImage: theme.backdrop }]} pointerEvents="none" />}
+      {!wall && theme.hearts && <LoveHearts />}
+      {wall && <Image source={{ uri: wall }} style={s.wall} resizeMode="cover" />}
+      {wall && <View style={[s.wall, { backgroundColor: 'rgba(0,0,0,0.42)' }]} pointerEvents="none" />}
+
+      <View
+        pointerEvents="none"
+        style={[
+          s.floatFade,
+          { backgroundImage: `linear-gradient(180deg, ${wall ? 'rgba(0,0,0,0.72)' : theme.bg} 18%, transparent 100%)` },
+        ]}
+      />
+      <View style={s.floatHeader} pointerEvents="box-none">
+        <Pressable style={s.floatCircle} onPress={back}>
+          <Icon name="arrowLeft" size={21} color="#ffffff" />
         </Pressable>
-      </ScrollView>
-      <View pointerEvents="none" style={[s.fade, { backgroundImage: `linear-gradient(180deg, ${theme.bg} 25%, ${theme.bg}00)` }]} />
-      <View style={s.float} pointerEvents="box-none">
-        <Pressable style={s.round} onPress={back}><Text style={s.icon}>‹</Text></Pressable>
-        <Pressable style={{ alignItems: 'center' }} onPress={() => setView('profile')}>
-          {face(58)}
-          <View style={s.pill}>
-            <Text style={s.name}>{nick} ›</Text>
-            {!!user && <Text style={s.dim}>{user}</Text>}
+        <Pressable style={s.floatCenter} onPress={() => setView('profile')}>
+          <Avatar uri={avatar} name={displayName} size={50} />
+          <View style={s.floatPill}>
+            <Text style={s.headerName} numberOfLines={1}>{displayName} ›</Text>
+            {!!user && <Text style={s.headerSub} numberOfLines={1}>{user}</Text>}
           </View>
         </Pressable>
-        <Pressable style={s.round} onPress={() => setView('profile')}><Text style={s.icon}>⋯</Text></Pressable>
+        <Pressable style={s.floatCircle} onPress={() => setView('profile')}>
+          <Icon name="more" size={22} color="#ffffff" />
+        </Pressable>
       </View>
+
+      <ScrollView
+        ref={scroll}
+        onScroll={onScroll}
+        scrollEventThrottle={32}
+        contentContainerStyle={{ flexGrow: 1, paddingTop: 108, paddingBottom: 78 }}
+      >
+        {all.slice(win.from, win.to).map((m, n) => {
+          const i = win.from + n;
+          const mine = m.from === me;
+          const prev = all[i - 1];
+          const next = all[i + 1];
+          const showDay = i === 0 || m.at - prev.at > 36e5;
+          const prevSame = !showDay && prev?.from === m.from;
+          const nextSame = next?.from === m.from && next.at - m.at <= 36e5;
+          const onlyMedia = !m.text && !m.link && m.audio.length === 0 && (m.photos.length > 0 || m.videos.length > 0);
+          const hasReel = !!m.link && IG_MEDIA.test(m.link) && m.photos.length === 0 && m.videos.length === 0 && m.audio.length === 0;
+          const radii = [
+            prevSame && (mine ? { borderTopRightRadius: 5 } : { borderTopLeftRadius: 5 }),
+            nextSame && (mine ? { borderBottomRightRadius: 5 } : { borderBottomLeftRadius: 5 }),
+          ];
+          const showStamp = stampIdx === i;
+          return (
+            <View key={i} ref={i === win.mark ? marked : null}>
+              {showDay && (
+                <Text style={s.day}>
+                  {i === 0 || fullDay(prev.at) !== fullDay(m.at) ? `${dayLabel(m.at)}, ` : ''}
+                  {timeLabel(m.at)}
+                </Text>
+              )}
+              <View style={[s.line, mine && s.right, { marginTop: showDay ? 0 : prevSame ? 2 : 10 }]}>
+                {!mine && (
+                  <View style={s.side}>
+                    {!nextSame && <Avatar uri={avatar} name={displayName} size={28} />}
+                  </View>
+                )}
+                <View style={[s.bubbleWrap, hasReel && { alignItems: mine ? 'flex-end' : 'flex-start', marginBottom: m.reactions && !m.text ? 12 : 2, gap: 4 }]}>
+                  {hasReel ? (
+                    <>
+                      <Shared
+                        link={m.link}
+                        owner={m.shareOwner}
+                        reactions={!m.text ? m.reactions : ''}
+                        ringColor={theme.bg}
+                        mine={mine}
+                      />
+                      {!!m.text && (
+                        <View
+                          style={[
+                            s.bubble,
+                            { alignSelf: mine ? 'flex-end' : 'flex-start', backgroundColor: mine ? theme.mine : theme.theirs },
+                            mine && { backgroundImage: theme.grad },
+                            i === win.mark && s.marked,
+                          ]}
+                        >
+                          <Pressable onPress={() => setStampIdx(showStamp ? -1 : i)} style={{ cursor: 'auto' }}>
+                            <Text style={[s.text, { userSelect: 'text' }, !mine && { color: '#f5f5f5' }]}>{m.text}</Text>
+                          </Pressable>
+                        </View>
+                      )}
+                    </>
+                  ) : (
+                    <View
+                      style={[
+                        s.bubble,
+                        !onlyMedia && { backgroundColor: mine ? theme.mine : theme.theirs },
+                        !onlyMedia && mine && { backgroundImage: theme.grad },
+                        onlyMedia && s.mediaBubble,
+                        radii,
+                        i === win.mark && s.marked,
+                      ]}
+                    >
+                      {m.photos.length > 0 && (
+                        <View style={[m.photos.length > 1 ? s.grid : null, (m.text || m.link) && { marginBottom: 6 }]}>
+                          {m.photos.map((u, k) => (
+                            <Media
+                              key={`${u}-${k}`}
+                              folder={folder}
+                              uri={u}
+                              style={m.photos.length > 1 ? s.tile : s.photo}
+                              onOpen={() => setFull({ list: m.photos, k })}
+                            />
+                          ))}
+                        </View>
+                      )}
+                      {m.videos.map((u, k) => (
+                        <View key={`${u}-${k}`} style={(m.text || m.link) && { marginBottom: 6 }}>
+                          <Media folder={folder} uri={u} kind="video" />
+                        </View>
+                      ))}
+                      {m.audio.map((u, k) => <Media key={`${u}-${k}`} folder={folder} uri={u} kind="audio" />)}
+                      {!!m.text && (
+                        <Pressable onPress={() => setStampIdx(showStamp ? -1 : i)} style={{ cursor: 'auto' }}>
+                          <Text style={[s.text, { userSelect: 'text' }, !mine && { color: '#f5f5f5' }]}>{m.text}</Text>
+                        </Pressable>
+                      )}
+                      {!!m.link && (
+                        <View style={m.text && { marginTop: 8 }}>
+                          <Shared link={m.link} owner={m.shareOwner} mine={mine} compact={IG_MEDIA.test(m.link)} />
+                        </View>
+                      )}
+                    </View>
+                  )}
+                  {!!m.reactions && (!hasReel || !!m.text) && (
+                    <View style={[s.reactionPill, { borderColor: theme.bg }]}>
+                      <Text style={s.reactionText}>{m.reactions}</Text>
+                    </View>
+                  )}
+                  {showStamp && (
+                    <Text style={[s.msgStamp, mine && { textAlign: 'right' }]}>
+                      {fullDay(m.at)}, {timeLabel(m.at)}
+                    </Text>
+                  )}
+                </View>
+              </View>
+            </View>
+          );
+        })}
+      </ScrollView>
+
       {win.to < all.length && (
-        <Pressable style={[s.button, { position: 'absolute', bottom: 16, alignSelf: 'center' }]} onPress={() => { goTo.current = 'end'; setWin(last()); }}><Text style={s.text}>Back to latest</Text></Pressable>
+        <Pressable
+          style={s.jumpBtn}
+          onPress={() => { goTo.current = 'end'; setWin(last()); }}
+        >
+          <Icon name="down" size={20} color="#f5f5f5" />
+        </Pressable>
       )}
-      {view && (
-        <ScrollView style={[s.wall, s.slide, { backgroundColor: view === 'profile' ? '#0b0f14' : theme.bg }]} contentContainerStyle={{ padding: 12, gap: 12 }}>
-          {button('‹ Back', () => setView(view === 'search' ? 'profile' : null))}
-          {view === 'search' ? (
-            <View style={{ gap: 10 }}>
-              <TextInput autoFocus style={s.field} placeholder="Search messages" placeholderTextColor="#b9a" value={query} onChangeText={setQuery} />
-              {h('input', {
-                type: 'date',
-                style: { colorScheme: 'dark', padding: 8 },
-                onChange: e => {
-                  const t = new Date(e.target.value + 'T00:00').getTime();
-                  if (!t || !all.length) return;
-                  const i = all.findIndex(m => m.at >= t);
-                  jump(i < 0 ? all.length - 1 : i);
-                },
-              })}
-              {!!query && !hits.length && <Text style={s.dim}>No matches. Try another word.</Text>}
-              {hits.map(i => (
-                <Pressable key={i} style={s.row} onPress={() => jump(i)}>
-                  <Text style={s.dim}>{day(all[i].at)}</Text>
-                  <Text style={s.text}>{all[i].text}</Text>
+
+      <View style={s.archiveBar}>
+        <View
+          style={[
+            s.archivePill,
+            {
+              backgroundColor: wall ? 'rgba(20,16,24,0.78)' : `${theme.theirs}cc`,
+              backdropFilter: 'blur(18px)',
+              WebkitBackdropFilter: 'blur(18px)',
+            },
+          ]}
+        >
+          <Pressable style={[s.archiveDot, { backgroundImage: theme.grad }]} onPress={openThemes}>
+            <Icon name="brush" size={17} color="#ffffff" />
+          </Pressable>
+          <Text style={s.archiveText}>Archived chat · Read-only</Text>
+          <View style={s.archiveActions}>
+            <Pressable style={s.iconBtn} onPress={() => setView('search')}>
+              <Icon name="search" size={18} color="#f5f5f5" />
+            </Pressable>
+            <Pressable style={s.iconBtn} onPress={() => setView('profile')}>
+              <Icon name="media" size={18} color="#f5f5f5" />
+            </Pressable>
+          </View>
+        </View>
+      </View>
+
+      {view === 'profile' && (
+        <View style={s.overlay}>
+          <View style={s.overlayHeader}>
+            <Pressable style={s.iconBtn} onPress={() => setView(null)}>
+              <Icon name="back" size={24} />
+            </Pressable>
+            <Text style={s.overlayTitle}>Details</Text>
+            <View style={s.iconBtn} />
+          </View>
+          <ScrollView contentContainerStyle={{ paddingBottom: 32 }}>
+            <View style={s.profileHero}>
+              <Pressable style={s.avatarEditWrap} onPress={pickAvatar}>
+                <Avatar uri={avatar} name={displayName} size={88} />
+                <View style={s.avatarBadge}>
+                  <Icon name="camera" size={13} color="#f5f5f5" />
+                </View>
+              </Pressable>
+              <Text style={s.profileName}>{displayName}</Text>
+              {!!user && <Text style={s.profileHandle}>@{user}</Text>}
+            </View>
+            <View style={s.actionsRow}>
+              {action('person', 'Profile', () => (user ? Linking.openURL('https://instagram.com/' + user) : setNaming(true)))}
+              {action('search', 'Search', () => setView('search'))}
+              {action('brush', 'Theme', openThemes)}
+              {action('tag', 'Nickname', () => setNaming(n => !n))}
+            </View>
+            {menuItem('brush', 'Theme', theme.name + (wall ? ' · Custom wallpaper' : ''), openThemes)}
+            {menuItem('tag', 'Nicknames', user ? `@${user}` : 'Set display name or handle', () => setNaming(n => !n))}
+            {naming && (
+              <View style={s.nickForm}>
+                <TextInput
+                  style={s.field}
+                  value={nick}
+                  onChangeText={rename}
+                  placeholder="Display name"
+                  placeholderTextColor="#737373"
+                />
+                <TextInput
+                  style={s.field}
+                  value={user}
+                  onChangeText={saveUser}
+                  placeholder="Instagram username"
+                  placeholderTextColor="#737373"
+                  autoCapitalize="none"
+                />
+              </View>
+            )}
+            <View style={s.tabsBar}>
+              {Object.keys(media).map(k => (
+                <Pressable
+                  key={k}
+                  style={[s.tab, tab === k && s.tabOn]}
+                  onPress={() => { setTab(k); setCount(60); }}
+                >
+                  <Icon name={k} size={22} color={tab === k ? '#f5f5f5' : '#737373'} />
                 </Pressable>
               ))}
             </View>
-          ) : (
-            <View style={{ gap: 16 }}>
-              <View style={{ alignItems: 'center', gap: 12 }}>
-                <Pressable onPress={pickAvatar}>{face(120)}</Pressable>
-                <Text style={[s.name, { fontSize: 26 }]}>{nick}</Text>
+            {!media[tab].length ? (
+              <View style={s.emptyTab}>
+                <Icon name={tab} size={32} color="#3a3a3c" />
+                <Text style={s.dim}>Nothing shared in this tab</Text>
               </View>
-              <View style={[s.tabs, { gap: 28 }]}>
-                {action('person', 'Profile', () => user ? Linking.openURL('https://instagram.com/' + user) : setNaming(true))}
-                {action('search', 'Search', () => setView('search'))}
-              </View>
-              {item('brush', 'Customize', 'Theme and wallpaper', () => setThemes(true))}
-              {item('tag', 'Nicknames', 'Name and username', () => setNaming(!naming))}
-              {naming && (
-                <View style={{ gap: 8 }}>
-                  <TextInput style={s.field} value={nick} onChangeText={rename} placeholder="Nickname" placeholderTextColor="#999" />
-                  <TextInput style={s.field} value={user} onChangeText={saveUser} placeholder="Instagram username" placeholderTextColor="#999" autoCapitalize="none" />
+            ) : (
+              <>
+                <View style={s.gallery}>
+                  {tab === 'media' && media.media.slice(0, count).map((x, idx) => (
+                    <View key={`${x.u}-${idx}`} style={s.cell}>
+                      <Media
+                        folder={folder}
+                        uri={x.u}
+                        kind={x.kind}
+                        tile
+                        style={s.fillTile}
+                        onOpen={() => setFull({ list: photos, k: Math.max(0, photos.indexOf(x.u)) })}
+                      />
+                    </View>
+                  ))}
+                  {tab !== 'media' && media[tab].slice(0, count / 6).map(({ m, i }) => (
+                    <View key={i} style={s.listCard}>
+                      <Shared link={m.link} owner={m.shareOwner} compact />
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <Text style={s.muted}>{fullDay(m.at)}</Text>
+                        <Pressable onPress={() => jump(i)}>
+                          <Text style={s.jumpLink}>Jump to message</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ))}
                 </View>
-              )}
-              <View style={{ flexDirection: 'row' }}>
-                {Object.keys(media).map(k => (
-                  <Pressable key={k} style={[s.tab, tab === k && s.tabOn]} onPress={() => { setTab(k); setCount(60); }}><Icon name={k} /></Pressable>
-                ))}
-              </View>
-              {!media[tab].length && <Text style={s.dim}>Nothing here in this export.</Text>}
-              <View style={s.gallery}>
-                {tab === 'media' && media.media.slice(0, count).map((x, idx) => (
-                  <View key={`${x.u}-${idx}`} style={s.cell}>
-                    <Media folder={folder} uri={x.u} kind={x.kind} tile style={s.fillTile} onOpen={() => setFull({ list: photos, k: Math.max(0, photos.indexOf(x.u)) })} />
-                  </View>
-                ))}
-                {tab !== 'media' && media[tab].slice(0, count / 6).map(({ m, i }) => (
-                  <View key={i} style={[s.row, { width: '100%' }]}>
-                    <Shared link={m.link} />
-                    <Text style={s.dim} onPress={() => jump(i)}>Go to message, {day(m.at)}</Text>
-                  </View>
-                ))}
-              </View>
-              {media[tab].length > (tab === 'media' ? count : count / 6) && button('Show more', () => setCount(count + 60))}
-            </View>
-          )}
-        </ScrollView>
-      )}
-      {themes && (
-        <View style={s.picker}>
-          <View style={s.tabs}>{THEMES.map((t, k) => button(t.name, () => choose(k), theme === t))}</View>
-          <View style={s.tabs}>{button('Choose wallpaper', () => { pickWall(); setThemes(false); })}{button('Close', () => setThemes(false))}</View>
+                {media[tab].length > (tab === 'media' ? count : count / 6) && (
+                  <Pressable style={s.showMoreBtn} onPress={() => setCount(c => c + 60)}>
+                    <Text style={s.secondaryBtnText}>Show more</Text>
+                  </Pressable>
+                )}
+              </>
+            )}
+          </ScrollView>
         </View>
       )}
+
+      {view === 'search' && (
+        <View style={s.overlay}>
+          <View style={s.searchBarTop}>
+            <Pressable style={s.iconBtn} onPress={() => setView(null)}>
+              <Icon name="back" size={24} />
+            </Pressable>
+            <View style={[s.searchWrap, { flex: 1, marginHorizontal: 0, marginBottom: 0 }]}>
+              <Icon name="search" size={16} color="#8e8e8e" />
+              <TextInput
+                autoFocus
+                style={s.searchInput}
+                placeholder="Search in conversation"
+                placeholderTextColor="#8e8e8e"
+                value={query}
+                onChangeText={setQuery}
+              />
+              {!!query && (
+                <Pressable onPress={() => setQuery('')}>
+                  <Icon name="close" size={16} color="#8e8e8e" />
+                </Pressable>
+              )}
+            </View>
+          </View>
+          <View style={s.dateRow}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Icon name="calendar" size={18} color="#a8a8a8" />
+              <Text style={s.dim}>Jump to date</Text>
+            </View>
+            {h('input', {
+              type: 'date',
+              style: {
+                colorScheme: 'dark',
+                background: '#1c1c1e',
+                color: '#f5f5f5',
+                border: '1px solid #2c2c2e',
+                borderRadius: 8,
+                padding: '5px 8px',
+                fontSize: 13,
+              },
+              onChange: e => {
+                const t = new Date(e.target.value + 'T00:00').getTime();
+                if (!t || !all.length) return;
+                const i = all.findIndex(m => m.at >= t);
+                jump(i < 0 ? all.length - 1 : i);
+              },
+            })}
+          </View>
+          <ScrollView>
+            {!!query && !hits.length && (
+              <View style={s.emptyTab}>
+                <Icon name="search" size={30} color="#3a3a3c" />
+                <Text style={s.dim}>No messages matched "{query}"</Text>
+              </View>
+            )}
+            {hits.map(i => (
+              <Pressable key={i} style={s.hitRow} onPress={() => jump(i)}>
+                <Avatar uri={all[i].from === me ? null : avatar} name={all[i].from === me ? me : displayName} size={36} />
+                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
+                    <Text style={s.threadName} numberOfLines={1}>{all[i].from === me ? 'You' : displayName}</Text>
+                    <Text style={s.muted}>{fullDay(all[i].at)}</Text>
+                  </View>
+                  <HighlightText text={all[i].text} query={query} style={s.threadPreview} />
+                </View>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+      )}
+
+      {themes && (
+        <Pressable style={s.sheetBackdrop} onPress={() => setThemes(false)}>
+          <Pressable style={s.sheet} onPress={e => e?.stopPropagation?.()}>
+            <View style={s.sheetHandle} />
+            <Text style={s.sheetTitle}>Chat theme</Text>
+            <View style={[s.themePreview, { backgroundColor: theme.bg, backgroundImage: theme.backdrop }]}>
+              <View style={[s.bubble, { alignSelf: 'flex-start', backgroundColor: theme.theirs, paddingVertical: 6, paddingHorizontal: 12 }]}>
+                <Text style={[s.text, { fontSize: 13 }]}>Hey, remember this?</Text>
+              </View>
+              <View style={[s.bubble, { alignSelf: 'flex-end', backgroundColor: theme.mine, backgroundImage: theme.grad, paddingVertical: 6, paddingHorizontal: 12 }]}>
+                <Text style={[s.text, { fontSize: 13 }]}>Like it never left ✨</Text>
+              </View>
+            </View>
+            <View style={s.themeGrid}>
+              {THEMES.map((t, k) => {
+                const active = theme.name === t.name;
+                return (
+                  <Pressable
+                    key={t.name}
+                    style={s.themeItem}
+                    onPress={e => { e?.stopPropagation?.(); choose(k); }}
+                  >
+                    <View style={[s.themeSwatch, { backgroundImage: t.grad }, active && s.themeSwatchOn]}>
+                      {active && <Icon name="check" size={20} color="#ffffff" strokeWidth={2.5} />}
+                    </View>
+                    <Text style={s.themeName}>{t.name}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <View style={s.sheetBtnRow}>
+              <Pressable style={s.sheetBtn} onPress={() => { pickWall(); setThemes(false); }}>
+                <Icon name="image" size={16} />
+                <Text style={s.sheetBtnText}>Wallpaper</Text>
+              </Pressable>
+              {wall && (
+                <Pressable style={s.sheetBtn} onPress={() => { clearWall(); setThemes(false); }}>
+                  <Icon name="trash" size={16} color="#ff6b6b" />
+                  <Text style={[s.sheetBtnText, { color: '#ff6b6b' }]}>Remove</Text>
+                </Pressable>
+              )}
+              <Pressable style={[s.sheetBtn, { backgroundColor: '#0095f6' }]} onPress={() => setThemes(false)}>
+                <Text style={[s.sheetBtnText, { color: '#ffffff' }]}>Done</Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        </Pressable>
+      )}
+
       <Modal visible={!!full} animationType="fade" transparent onRequestClose={() => setFull(null)}>
         <View style={s.viewer}>
-          {full && <Media key={full.list[full.k]} folder={folder} uri={full.list[full.k]} fit="contain" style={s.wall} onOpen={() => setFull(null)} />}
-          {full && full.list.length > 1 && (
-            <Pressable style={[s.button, { position: 'absolute', bottom: 24 }]} onPress={() => setFull({ ...full, k: (full.k + 1) % full.list.length })}>
-              <Text style={s.text}>Next ({full.k + 1}/{full.list.length})</Text>
+          <View style={s.viewerTop}>
+            <Pressable style={s.iconBtn} onPress={() => setFull(null)}>
+              <Icon name="close" size={24} />
             </Pressable>
+            {full && full.list.length > 1 && (
+              <Text style={s.viewerCount}>{full.k + 1} / {full.list.length}</Text>
+            )}
+            <View style={s.iconBtn} />
+          </View>
+          {full && (
+            <Media
+              key={full.list[full.k]}
+              folder={folder}
+              uri={full.list[full.k]}
+              fit="contain"
+              style={s.wall}
+              onOpen={() => setFull(null)}
+            />
+          )}
+          {full && full.list.length > 1 && (
+            <>
+              <Pressable
+                style={[s.viewerNav, { left: 12 }]}
+                onPress={() => setFull({ ...full, k: (full.k - 1 + full.list.length) % full.list.length })}
+              >
+                <Icon name="left" size={24} />
+              </Pressable>
+              <Pressable
+                style={[s.viewerNav, { right: 12 }]}
+                onPress={() => setFull({ ...full, k: (full.k + 1) % full.list.length })}
+              >
+                <Icon name="right" size={24} />
+              </Pressable>
+            </>
           )}
         </View>
       </Modal>

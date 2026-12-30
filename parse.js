@@ -22,12 +22,17 @@ export async function readExport(folder) {
       people: (data.participants || []).map(p => fix(p.name)).filter(Boolean), messages: [],
     });
     for (const m of data.messages) {
+      const link = m.share?.link || '';
+      const rawText = fix(m.content);
+      const isAutoShare = link && /instagram\.com\/(?:[^/]+\/)?(reel|p|tv)\//.test(link) && /sent an? (attachment|reel|post)\.?$/i.test(rawText.trim());
       t.messages.push({
-        from: fix(m.sender_name), at: m.timestamp_ms || 0, text: fix(m.content),
+        from: fix(m.sender_name), at: m.timestamp_ms || 0, text: isAutoShare ? '' : rawText,
         photos: (m.photos || []).map(p => p.uri).filter(Boolean),
         videos: (m.videos || []).map(p => p.uri).filter(Boolean),
         audio: (m.audio_files || []).map(p => p.uri).filter(Boolean),
-        link: m.share?.link || '',
+        link,
+        shareOwner: fix(m.share?.original_content_owner || m.share?.profile_share_username || ''),
+        shareText: fix(m.share?.share_text || ''),
         reactions: (m.reactions || []).map(r => fix(r.reaction)).join(''),
       });
     }
