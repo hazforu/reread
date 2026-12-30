@@ -172,7 +172,7 @@ function LoveHearts() {
   );
 }
 
-function Shared({ link, owner, reactions, ringColor, mine, compact }) {
+function Shared({ link, owner, reactions, ringColor, mine, compact, onMenu }) {
   const [show, setShow] = useState(false);
   const [copied, setCopied] = useState(false);
   const code = link.match(IG_MEDIA);
@@ -210,7 +210,7 @@ function Shared({ link, owner, reactions, ringColor, mine, compact }) {
             allowFullScreen: true,
           })
         ) : (
-          <Pressable style={{ flex: 1 }} onPress={() => setShow(true)}>
+          <Pressable style={{ flex: 1 }} onPress={() => setShow(true)} onLongPress={onMenu}>
             <View style={[s.reelScrimTop, { backgroundImage: 'linear-gradient(180deg, rgba(0,0,0,0.45) 0%, transparent 100%)' }]} pointerEvents="none" />
             <View style={[s.reelScrimBottom, { backgroundImage: 'linear-gradient(0deg, rgba(0,0,0,0.48) 0%, transparent 100%)' }]} pointerEvents="none" />
             <View style={s.reelTop}>
@@ -251,7 +251,7 @@ function Shared({ link, owner, reactions, ringColor, mine, compact }) {
   );
 }
 
-function Media({ folder, uri, kind, onOpen, style, fit, tile }) {
+function Media({ folder, uri, kind, onOpen, onMenu, style, fit, tile }) {
   const [url, setUrl] = useState(undefined);
   useEffect(() => {
     let made, gone = false;
@@ -295,7 +295,7 @@ function Media({ folder, uri, kind, onOpen, style, fit, tile }) {
     });
   }
   return (
-    <Pressable style={fit ? s.wall : { cursor: 'pointer' }} onPress={onOpen}>
+    <Pressable style={fit ? s.wall : { cursor: 'pointer' }} onPress={onOpen} onLongPress={onMenu}>
       <Image source={{ uri: url }} style={style || s.photo} resizeMode={fit || 'cover'} />
     </Pressable>
   );
@@ -319,6 +319,30 @@ function HighlightText({ text, query, style }) {
   );
 }
 
+function msgKey(m, i) {
+  return `${m.at}:${m.from}:${i}`;
+}
+
+function msgSnippet(m) {
+  if (m.text) return m.text;
+  if (m.photos.length > 1) return `${m.photos.length} photos`;
+  if (m.photos.length === 1) return 'Photo';
+  if (m.videos.length) return 'Video';
+  if (m.audio.length) return 'Voice message';
+  if (m.link && IG_MEDIA.test(m.link)) return IG_MEDIA.exec(m.link)[1] === 'reel' ? 'Reel' : 'Post';
+  if (m.link) return hostOf(m.link);
+  return 'Attachment';
+}
+
+function readJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export default function Chat({ thread, folder, me, back }) {
   const all = thread.messages;
   const last = () => ({ from: Math.max(0, all.length - STEP), to: all.length, mark: -1 });
@@ -329,6 +353,9 @@ export default function Chat({ thread, folder, me, back }) {
   const [tab, setTab] = useState('media');
   const [naming, setNaming] = useState(false);
   const [stampIdx, setStampIdx] = useState(-1);
+  const [saved, setSaved] = useState(() => new Set(readJson('saved:' + thread.id, [])));
+  const [pinned, setPinned] = useState(() => localStorage.getItem('pin:' + thread.id) || '');
+  const [copiedIdx, setCopiedIdx] = useState(-1);
   const [user, setUser] = useState(() => localStorage.getItem('user:' + thread.id) || '');
   const [count, setCount] = useState(60);
   const [theme, setTheme] = useState(() => THEMES[Number(localStorage.getItem('theme:' + thread.id))] || THEMES[0]);
@@ -377,9 +404,35 @@ export default function Chat({ thread, folder, me, back }) {
       media: newest.flatMap(x => [...x.m.photos.map(u => ({ u })), ...x.m.videos.map(u => ({ u, kind: 'video' }))]),
       play: newest.filter(x => IG_MEDIA.test(x.m.link)),
       link: newest.filter(x => x.m.link && !IG_MEDIA.test(x.m.link)),
+      star: newest.filter(x => saved.has(msgKey(x.m, x.i))),
     };
-  }, [all]);
+  }, [all, saved]);
   const photos = useMemo(() => media.media.filter(x => !x.kind).map(x => x.u), [media]);
+  const pinnedEntry = useMemo(() => {
+    if (!pinned) return null;
+    const i = all.findIndex((m, idx) => msgKey(m, idx) === pinned);
+    return i >= 0 ? { m: all[i], i } : null;
+  }, [all, pinned]);
+
+  const toggleSave = (m, i) => {
+    const key = msgKey(m, i);
+    setSaved(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      localStorage.setItem('saved:' + thread.id, JSON.stringify([...next]));
+      return next;
+    });
+  };
+  const togglePin = (m, i) => {
+    const key = msgKey(m, i);
+    setPinned(prev => {
+      const next = prev === key ? '' : key;
+      if (next) localStorage.setItem('pin:' + thread.id, next);
+      else localStorage.removeItem('pin:' + thread.id);
+      return next;
+    });
+  };
 
   const jump = i => {
     goTo.current = 'mark';
@@ -421,6 +474,18 @@ export default function Chat({ thread, folder, me, back }) {
     }
   };
 
+  const openDm = () => {
+    if (user) Linking.openURL(`https://ig.me/m/${user}`);
+    else {
+      setView('profile');
+      setNaming(true);
+    }
+  };
+  const copyText = (text, i) => {
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedIdx(i);
+    setTimeout(() => setCopiedIdx(c => (c === i ? -1 : c)), 1400);
+  };
   const displayName = nick || thread.title;
 
   const action = (icon, label, onPress) => (
@@ -471,11 +536,33 @@ export default function Chat({ thread, folder, me, back }) {
         </Pressable>
       </View>
 
+      {pinnedEntry && (
+        <View
+          style={[
+            s.pinBanner,
+            {
+              backgroundColor: wall ? 'rgba(18,12,22,0.78)' : `${theme.theirs}e6`,
+              backdropFilter: 'blur(16px)',
+              WebkitBackdropFilter: 'blur(16px)',
+            },
+          ]}
+        >
+          <View style={s.pinBar} />
+          <Pressable style={s.pinBody} onPress={() => jump(pinnedEntry.i)}>
+            <Text style={s.pinLabel}>Pinned message</Text>
+            <Text style={s.pinText} numberOfLines={1}>{msgSnippet(pinnedEntry.m)}</Text>
+          </Pressable>
+          <Pressable style={s.iconBtn} onPress={() => togglePin(pinnedEntry.m, pinnedEntry.i)}>
+            <Icon name="close" size={16} color="#a8a8a8" />
+          </Pressable>
+        </View>
+      )}
+
       <ScrollView
         ref={scroll}
         onScroll={onScroll}
         scrollEventThrottle={32}
-        contentContainerStyle={{ flexGrow: 1, paddingTop: 108, paddingBottom: 78 }}
+        contentContainerStyle={{ flexGrow: 1, paddingTop: pinnedEntry ? 164 : 108, paddingBottom: 78 }}
       >
         {all.slice(win.from, win.to).map((m, n) => {
           const i = win.from + n;
@@ -492,6 +579,9 @@ export default function Chat({ thread, folder, me, back }) {
             nextSame && (mine ? { borderBottomRightRadius: 5 } : { borderBottomLeftRadius: 5 }),
           ];
           const showStamp = stampIdx === i;
+          const key = msgKey(m, i);
+          const isSaved = saved.has(key);
+          const isPinned = pinned === key;
           return (
             <View key={i} ref={i === win.mark ? marked : null}>
               {showDay && (
@@ -515,6 +605,7 @@ export default function Chat({ thread, folder, me, back }) {
                         reactions={!m.text ? m.reactions : ''}
                         ringColor={theme.bg}
                         mine={mine}
+                        onMenu={() => setStampIdx(showStamp ? -1 : i)}
                       />
                       {!!m.text && (
                         <View
@@ -551,6 +642,7 @@ export default function Chat({ thread, folder, me, back }) {
                               uri={u}
                               style={m.photos.length > 1 ? s.tile : s.photo}
                               onOpen={() => setFull({ list: m.photos, k })}
+                              onMenu={() => setStampIdx(showStamp ? -1 : i)}
                             />
                           ))}
                         </View>
@@ -578,10 +670,36 @@ export default function Chat({ thread, folder, me, back }) {
                       <Text style={s.reactionText}>{m.reactions}</Text>
                     </View>
                   )}
+                  {(isSaved || isPinned) && !showStamp && (
+                    <View style={[s.savedMarkRow, mine && { justifyContent: 'flex-end' }]}>
+                      {isPinned && <Icon name="pin" size={11} color="#0095f6" />}
+                      {isSaved && <Icon name="star" size={11} color="#ffd60a" fill="#ffd60a" />}
+                    </View>
+                  )}
                   {showStamp && (
-                    <Text style={[s.msgStamp, mine && { textAlign: 'right' }]}>
-                      {fullDay(m.at)}, {timeLabel(m.at)}
-                    </Text>
+                    <View style={[s.msgMetaRow, mine && s.msgMetaRight]}>
+                      <Text style={s.msgStamp}>{fullDay(m.at)}, {timeLabel(m.at)}</Text>
+                      {!!m.text && (
+                        <Pressable style={s.msgActionBtn} onPress={() => copyText(m.text, i)}>
+                          <Icon
+                            name={copiedIdx === i ? 'check' : 'copy'}
+                            size={13}
+                            color={copiedIdx === i ? '#34d399' : '#d1d1d6'}
+                          />
+                        </Pressable>
+                      )}
+                      <Pressable style={s.msgActionBtn} onPress={() => toggleSave(m, i)}>
+                        <Icon
+                          name="star"
+                          size={13}
+                          color={isSaved ? '#ffd60a' : '#d1d1d6'}
+                          fill={isSaved ? '#ffd60a' : 'none'}
+                        />
+                      </Pressable>
+                      <Pressable style={s.msgActionBtn} onPress={() => togglePin(m, i)}>
+                        <Icon name="pin" size={13} color={isPinned ? '#0095f6' : '#d1d1d6'} />
+                      </Pressable>
+                    </View>
                   )}
                 </View>
               </View>
@@ -621,6 +739,9 @@ export default function Chat({ thread, folder, me, back }) {
             <Pressable style={s.iconBtn} onPress={() => setView('profile')}>
               <Icon name="media" size={18} color="#f5f5f5" />
             </Pressable>
+            <Pressable style={s.iconBtn} onPress={openDm}>
+              <Icon name="send" size={17} color="#0095f6" />
+            </Pressable>
           </View>
         </View>
       </View>
@@ -651,6 +772,7 @@ export default function Chat({ thread, folder, me, back }) {
               {action('brush', 'Theme', openThemes)}
               {action('tag', 'Nickname', () => setNaming(n => !n))}
             </View>
+            {menuItem('send', 'Message on Instagram', user ? `Open DM with @${user}` : 'Add username to open DM', openDm)}
             {menuItem('brush', 'Theme', theme.name + (wall ? ' · Custom wallpaper' : ''), openThemes)}
             {menuItem('tag', 'Nicknames', user ? `@${user}` : 'Set display name or handle', () => setNaming(n => !n))}
             {naming && (
@@ -686,7 +808,9 @@ export default function Chat({ thread, folder, me, back }) {
             {!media[tab].length ? (
               <View style={s.emptyTab}>
                 <Icon name={tab} size={32} color="#3a3a3c" />
-                <Text style={s.dim}>Nothing shared in this tab</Text>
+                <Text style={s.dim}>
+                  {tab === 'star' ? 'Tap any message to star or pin it' : 'Nothing shared in this tab'}
+                </Text>
               </View>
             ) : (
               <>
@@ -703,7 +827,7 @@ export default function Chat({ thread, folder, me, back }) {
                       />
                     </View>
                   ))}
-                  {tab !== 'media' && media[tab].slice(0, count / 6).map(({ m, i }) => (
+                  {(tab === 'play' || tab === 'link') && media[tab].slice(0, count / 6).map(({ m, i }) => (
                     <View key={i} style={s.listCard}>
                       <Shared link={m.link} owner={m.shareOwner} compact />
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -714,8 +838,24 @@ export default function Chat({ thread, folder, me, back }) {
                       </View>
                     </View>
                   ))}
+                  {tab === 'star' && media.star.map(({ m, i }) => (
+                    <View key={i} style={s.savedCard}>
+                      <Avatar uri={m.from === me ? null : avatar} name={m.from === me ? me : displayName} size={36} />
+                      <Pressable style={{ flex: 1, minWidth: 0, gap: 2 }} onPress={() => jump(i)}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
+                          <Text style={s.threadName} numberOfLines={1}>{m.from === me ? 'You' : displayName}</Text>
+                          <Text style={s.muted}>{fullDay(m.at)}</Text>
+                        </View>
+                        <Text style={s.threadPreview} numberOfLines={2}>{msgSnippet(m)}</Text>
+                        {pinned === msgKey(m, i) && <Text style={s.savedBadgeText}>Pinned</Text>}
+                      </Pressable>
+                      <Pressable style={s.iconBtn} onPress={() => toggleSave(m, i)}>
+                        <Icon name="star" size={18} color="#ffd60a" fill="#ffd60a" />
+                      </Pressable>
+                    </View>
+                  ))}
                 </View>
-                {media[tab].length > (tab === 'media' ? count : count / 6) && (
+                {tab !== 'star' && media[tab].length > (tab === 'media' ? count : count / 6) && (
                   <Pressable style={s.showMoreBtn} onPress={() => setCount(c => c + 60)}>
                     <Text style={s.secondaryBtnText}>Show more</Text>
                   </Pressable>
