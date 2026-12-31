@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Image, Linking, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { load, save } from './files';
+import { chatTitle } from './parse';
 import s from './styles';
 import Icon from './Icon';
 
@@ -56,7 +57,7 @@ export function useSaved(key) {
         if (!b || gone || touched.current) return;
         replace(URL.createObjectURL(b));
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       gone = true;
       if (current.current) {
@@ -67,8 +68,8 @@ export function useSaved(key) {
   }, [key]);
   return [
     url,
-    () => pickImage(f => { touched.current = true; save(key, f).catch(() => {}); replace(URL.createObjectURL(f)); }),
-    () => { touched.current = true; save(key, null).catch(() => {}); replace(null); },
+    () => pickImage(f => { touched.current = true; save(key, f).catch(() => { }); replace(URL.createObjectURL(f)); }),
+    () => { touched.current = true; save(key, null).catch(() => { }); replace(null); },
   ];
 }
 
@@ -190,7 +191,7 @@ function Shared({ link, owner, reactions, ringColor, mine, compact, onMenu }) {
   const kind = code[1] === 'reel' ? 'Reel' : code[1] === 'tv' ? 'IGTV' : 'Post';
   const [a, b] = gradFor(owner || code[2]);
   const copy = () => {
-    navigator.clipboard?.writeText(link).catch(() => {});
+    navigator.clipboard?.writeText(link).catch(() => { });
     setCopied(true);
     setTimeout(() => setCopied(false), 1400);
   };
@@ -268,7 +269,7 @@ function VoiceNote({ url }) {
   const toggle = () => {
     const el = audioRef.current;
     if (!el) return;
-    if (el.paused) el.play().catch(() => {});
+    if (el.paused) el.play().catch(() => { });
     else el.pause();
   };
   const seek = idx => {
@@ -423,16 +424,22 @@ function readJson(key, fallback) {
   }
 }
 
-export default function Chat({ thread, folder, me, back }) {
+export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
   const all = thread.messages;
   const last = () => ({ from: Math.max(0, all.length - STEP), to: all.length, mark: -1 });
-  const [win, setWin] = useState(last);
+  const [win, setWin] = useState(() => (
+    initialJump >= 0
+      ? { from: Math.max(0, initialJump - STEP / 2), to: Math.min(all.length, initialJump + STEP / 2), mark: initialJump }
+      : last()
+  ));
   const [query, setQuery] = useState('');
   const [view, setView] = useState(null);
   const [themes, setThemes] = useState(false);
   const [tab, setTab] = useState('media');
+  const [tabDir, setTabDir] = useState(0);
+  const [dragX, setDragX] = useState(0);
   const [naming, setNaming] = useState(false);
-  const [stampIdx, setStampIdx] = useState(-1);
+  const [stampIdx, setStampIdx] = useState(initialJump >= 0 ? initialJump : -1);
   const [saved, setSaved] = useState(() => new Set(readJson('saved:' + thread.id, [])));
   const [pinned, setPinned] = useState(() => localStorage.getItem('pin:' + thread.id) || '');
   const [copiedIdx, setCopiedIdx] = useState(-1);
@@ -440,12 +447,13 @@ export default function Chat({ thread, folder, me, back }) {
   const [count, setCount] = useState(60);
   const [theme, setTheme] = useState(() => THEMES[Number(localStorage.getItem('theme:' + thread.id))] || THEMES[0]);
   const [full, setFull] = useState(null);
-  const [nick, setNick] = useState(() => localStorage.getItem('nick:' + thread.id) || thread.title);
+  const [nick, setNick] = useState(() => localStorage.getItem('nick:' + thread.id) || '');
   const [avatar, pickAvatar] = useSaved('avatar:' + thread.id);
   const [wall, pickWall, clearWall] = useSaved('wall:' + thread.id);
   const scroll = useRef(null);
   const marked = useRef(null);
-  const goTo = useRef('end');
+  const goTo = useRef(initialJump >= 0 ? 'mark' : 'end');
+  const swipe = useRef(null);
 
   useLayoutEffect(() => {
     if (!goTo.current) return;
@@ -492,7 +500,48 @@ export default function Chat({ thread, folder, me, back }) {
       star: newest.filter(x => saved.has(msgKey(x.m, x.i))),
     };
   }, [all, saved]);
-  const isGroup = thread.people.length > 2;
+  const inChat = thread.people.includes(me);
+  const isGroup = thread.people.length > 2 || !inChat;
+  const tabKeys = Object.keys(media);
+  const switchTab = next => {
+    const curIdx = tabKeys.indexOf(tab);
+    const nextIdx = tabKeys.indexOf(next);
+    if (nextIdx < 0 || nextIdx === curIdx) return;
+    setTabDir(nextIdx > curIdx ? 1 : -1);
+    setTab(next);
+    setCount(60);
+  };
+  const onTabTouchStart = e => {
+    const t = e.touches?.[0];
+    if (!t) return;
+    swipe.current = { x: t.clientX, y: t.clientY, lock: null };
+  };
+  const onTabTouchMove = e => {
+    const s0 = swipe.current;
+    const t = e.touches?.[0];
+    if (!s0 || !t) return;
+    const dx = t.clientX - s0.x;
+    const dy = t.clientY - s0.y;
+    if (!s0.lock && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+      s0.lock = Math.abs(dx) > Math.abs(dy) * 1.25 ? 'x' : 'y';
+    }
+    if (s0.lock === 'x') {
+      const idx = tabKeys.indexOf(tab);
+      const atEdge = (idx === 0 && dx > 0) || (idx === tabKeys.length - 1 && dx < 0);
+      setDragX(atEdge ? dx * 0.25 : dx * 0.55);
+    }
+  };
+  const onTabTouchEnd = e => {
+    const s0 = swipe.current;
+    const t = e.changedTouches?.[0];
+    swipe.current = null;
+    setDragX(0);
+    if (!s0 || !t || s0.lock !== 'x') return;
+    const dx = t.clientX - s0.x;
+    const idx = tabKeys.indexOf(tab);
+    if (dx < -48 && idx < tabKeys.length - 1) switchTab(tabKeys[idx + 1]);
+    else if (dx > 48 && idx > 0) switchTab(tabKeys[idx - 1]);
+  };
   const pinnedEntry = useMemo(() => {
     if (!pinned) return null;
     const i = all.findIndex((m, idx) => msgKey(m, idx) === pinned);
@@ -533,7 +582,8 @@ export default function Chat({ thread, folder, me, back }) {
   };
   const rename = v => {
     setNick(v);
-    localStorage.setItem('nick:' + thread.id, v);
+    if (v) localStorage.setItem('nick:' + thread.id, v);
+    else localStorage.removeItem('nick:' + thread.id);
   };
   const choose = k => {
     setTheme(THEMES[k]);
@@ -567,11 +617,11 @@ export default function Chat({ thread, folder, me, back }) {
     }
   };
   const copyText = (text, i) => {
-    navigator.clipboard?.writeText(text).catch(() => {});
+    navigator.clipboard?.writeText(text).catch(() => { });
     setCopiedIdx(i);
     setTimeout(() => setCopiedIdx(c => (c === i ? -1 : c)), 1400);
   };
-  const displayName = nick || thread.title;
+  const displayName = nick || chatTitle(thread, me);
 
   const action = (icon, label, onPress) => (
     <Pressable style={s.actionBtn} onPress={onPress}>
@@ -613,7 +663,11 @@ export default function Chat({ thread, folder, me, back }) {
           <Avatar uri={avatar} name={displayName} size={50} />
           <View style={s.floatPill}>
             <Text style={s.headerName} numberOfLines={1}>{displayName} ›</Text>
-            {!!user && <Text style={s.headerSub} numberOfLines={1}>{user}</Text>}
+            {user ? (
+              <Text style={s.headerSub} numberOfLines={1}>{user}</Text>
+            ) : !inChat ? (
+              <Text style={s.headerSub} numberOfLines={1}>Viewing as {me}</Text>
+            ) : null}
           </View>
         </Pressable>
         <Pressable style={s.floatCircle} onPress={() => setView('profile')}>
@@ -651,7 +705,7 @@ export default function Chat({ thread, folder, me, back }) {
       >
         {all.slice(win.from, win.to).map((m, n) => {
           const i = win.from + n;
-          const mine = m.from === me;
+          const mine = inChat && m.from === me;
           const prev = all[i - 1];
           const next = all[i + 1];
           const showDay = i === 0 || m.at - prev.at > 36e5;
@@ -868,7 +922,7 @@ export default function Chat({ thread, folder, me, back }) {
             <Text style={s.overlayTitle}>Details</Text>
             <View style={s.iconBtn} />
           </View>
-          <ScrollView contentContainerStyle={{ paddingBottom: 32 }}>
+          <ScrollView contentContainerStyle={{ paddingBottom: 32 }} style={{ overflowX: 'hidden' }}>
             <View style={s.profileHero}>
               <Pressable style={s.avatarEditWrap} onPress={pickAvatar}>
                 <Avatar uri={avatar} name={displayName} size={88} />
@@ -908,94 +962,108 @@ export default function Chat({ thread, folder, me, back }) {
               </View>
             )}
             <View style={s.tabsBar}>
-              {Object.keys(media).map(k => (
+              {tabKeys.map(k => (
                 <Pressable
                   key={k}
                   style={[s.tab, tab === k && s.tabOn]}
-                  onPress={() => { setTab(k); setCount(60); }}
+                  onPress={() => switchTab(k)}
                 >
-                  <Icon name={k} size={22} color={tab === k ? '#f5f5f5' : '#737373'} />
+                  <Icon name={k} size={22} color={tab === k ? '#f3f5f7' : '#7c8594'} />
                 </Pressable>
               ))}
             </View>
-            {!media[tab].length ? (
-              <View style={s.emptyTab}>
-                <Icon name={tab} size={32} color="#3a3a3c" />
-                <Text style={s.dim}>
-                  {tab === 'star'
-                    ? 'Tap any message to star or pin it'
-                    : tab === 'mic'
-                      ? 'No voice messages in this chat'
-                      : 'Nothing shared in this tab'}
-                </Text>
-              </View>
-            ) : (
-              <>
-                <View style={s.gallery}>
-                  {tab === 'media' && media.media.slice(0, count).map((x, idx) => (
-                    <View key={`${x.u}-${idx}`} style={s.cell}>
-                      <Media
-                        folder={folder}
-                        uri={x.u}
-                        kind={x.kind}
-                        tile
-                        style={s.fillTile}
-                        onOpen={() => setFull({ list: media.media, k: idx })}
-                      />
-                    </View>
-                  ))}
-                  {tab === 'mic' && media.mic.slice(0, count / 6).map(({ m, i, u }, idx) => (
-                    <View key={`${u}-${idx}`} style={s.audioCard}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
-                          <Avatar uri={m.from === me ? null : (isGroup ? null : avatar)} name={m.from === me ? me : (m.from || displayName)} size={28} />
-                          <Text style={s.threadName} numberOfLines={1}>{m.from === me ? 'You' : (m.from || displayName)}</Text>
+            <View
+              key={tab}
+              onTouchStart={onTabTouchStart}
+              onTouchMove={onTabTouchMove}
+              onTouchEnd={onTabTouchEnd}
+              onTouchCancel={() => { swipe.current = null; setDragX(0); }}
+              style={[
+                { minHeight: 260, touchAction: 'pan-y' },
+                !dragX && tabDir > 0 && s.tabSlideLeft,
+                !dragX && tabDir < 0 && s.tabSlideRight,
+                dragX ? { transform: [{ translateX: dragX }] } : null,
+              ]}
+            >
+              {!media[tab].length ? (
+                <View style={s.emptyTab}>
+                  <Icon name={tab} size={32} color="#3a3a3c" />
+                  <Text style={s.dim}>
+                    {tab === 'star'
+                      ? 'Tap any message to star or pin it'
+                      : tab === 'mic'
+                        ? 'No voice messages in this chat'
+                        : 'Nothing shared in this tab'}
+                  </Text>
+                </View>
+              ) : (
+                <>
+                  <View style={s.gallery}>
+                    {tab === 'media' && media.media.slice(0, count).map((x, idx) => (
+                      <View key={`${x.u}-${idx}`} style={s.cell}>
+                        <Media
+                          folder={folder}
+                          uri={x.u}
+                          kind={x.kind}
+                          tile
+                          style={s.fillTile}
+                          onOpen={() => setFull({ list: media.media, k: idx })}
+                        />
+                      </View>
+                    ))}
+                    {tab === 'mic' && media.mic.slice(0, count / 6).map(({ m, i, u }, idx) => (
+                      <View key={`${u}-${idx}`} style={s.audioCard}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
+                            <Avatar uri={m.from === me ? null : (isGroup ? null : avatar)} name={m.from === me ? me : (m.from || displayName)} size={28} />
+                            <Text style={s.threadName} numberOfLines={1}>{m.from === me ? 'You' : (m.from || displayName)}</Text>
+                          </View>
+                          <Text style={s.muted}>{fullDay(m.at)}</Text>
                         </View>
-                        <Text style={s.muted}>{fullDay(m.at)}</Text>
-                      </View>
-                      <View style={s.audioPlayerBox}>
-                        <Media folder={folder} uri={u} kind="audio" />
-                      </View>
-                      <Pressable onPress={() => jump(i)} style={{ alignSelf: 'flex-end' }}>
-                        <Text style={s.jumpLink}>Jump to message</Text>
-                      </Pressable>
-                    </View>
-                  ))}
-                  {(tab === 'play' || tab === 'link') && media[tab].slice(0, count / 6).map(({ m, i }) => (
-                    <View key={i} style={s.listCard}>
-                      <Shared link={m.link} owner={m.shareOwner} compact />
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <Text style={s.muted}>{fullDay(m.at)}</Text>
-                        <Pressable onPress={() => jump(i)}>
+                        <View style={s.audioPlayerBox}>
+                          <Media folder={folder} uri={u} kind="audio" />
+                        </View>
+                        <Pressable onPress={() => jump(i)} style={{ alignSelf: 'flex-end' }}>
                           <Text style={s.jumpLink}>Jump to message</Text>
                         </Pressable>
                       </View>
-                    </View>
-                  ))}
-                  {tab === 'star' && media.star.map(({ m, i }) => (
-                    <View key={i} style={s.savedCard}>
-                      <Avatar uri={m.from === me ? null : avatar} name={m.from === me ? me : displayName} size={36} />
-                      <Pressable style={{ flex: 1, minWidth: 0, gap: 2 }} onPress={() => jump(i)}>
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
-                          <Text style={s.threadName} numberOfLines={1}>{m.from === me ? 'You' : displayName}</Text>
+                    ))}
+                    {(tab === 'play' || tab === 'link') && media[tab].slice(0, count / 6).map(({ m, i }) => (
+                      <View key={i} style={s.listCard}>
+                        <Shared link={m.link} owner={m.shareOwner} compact />
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                           <Text style={s.muted}>{fullDay(m.at)}</Text>
+                          <Pressable onPress={() => jump(i)}>
+                            <Text style={s.jumpLink}>Jump to message</Text>
+                          </Pressable>
                         </View>
-                        <Text style={s.threadPreview} numberOfLines={2}>{msgSnippet(m)}</Text>
-                        {pinned === msgKey(m, i) && <Text style={s.savedBadgeText}>Pinned</Text>}
-                      </Pressable>
-                      <Pressable style={s.iconBtn} onPress={() => toggleSave(m, i)}>
-                        <Icon name="star" size={18} color="#ffd60a" fill="#ffd60a" />
-                      </Pressable>
-                    </View>
-                  ))}
-                </View>
-                {tab !== 'star' && media[tab].length > (tab === 'media' ? count : count / 6) && (
-                  <Pressable style={s.showMoreBtn} onPress={() => setCount(c => c + 60)}>
-                    <Text style={s.secondaryBtnText}>Show more</Text>
-                  </Pressable>
-                )}
-              </>
-            )}
+                      </View>
+                    ))}
+                    {tab === 'star' && media.star.map(({ m, i }) => (
+                      <View key={i} style={s.savedCard}>
+                        <Avatar uri={m.from === me ? null : avatar} name={m.from === me ? me : displayName} size={36} />
+                        <Pressable style={{ flex: 1, minWidth: 0, gap: 2 }} onPress={() => jump(i)}>
+                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
+                            <Text style={s.threadName} numberOfLines={1}>{m.from === me ? 'You' : displayName}</Text>
+                            <Text style={s.muted}>{fullDay(m.at)}</Text>
+                          </View>
+                          <Text style={s.threadPreview} numberOfLines={2}>{msgSnippet(m)}</Text>
+                          {pinned === msgKey(m, i) && <Text style={s.savedBadgeText}>Pinned</Text>}
+                        </Pressable>
+                        <Pressable style={s.iconBtn} onPress={() => toggleSave(m, i)}>
+                          <Icon name="star" size={18} color="#ffd60a" fill="#ffd60a" />
+                        </Pressable>
+                      </View>
+                    ))}
+                  </View>
+                  {tab !== 'star' && media[tab].length > (tab === 'media' ? count : count / 6) && (
+                    <Pressable style={s.showMoreBtn} onPress={() => setCount(c => c + 60)}>
+                      <Text style={s.secondaryBtnText}>Show more</Text>
+                    </Pressable>
+                  )}
+                </>
+              )}
+            </View>
           </ScrollView>
         </View>
       )}

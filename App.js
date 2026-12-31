@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { FlatList, Image, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import Chat, { Avatar, useSaved } from './Chat';
-import { load, openFileList, openFolder, save } from './files';
-import { guessMe, readExport } from './parse';
+import { exportSettings, hashPin, importSettings, load, mergeFolders, openFileList, openFolder, openZips, save } from './files';
+import { chatTitle, guessMe, readExport } from './parse';
 import Icon from './Icon';
 import s from './styles';
 
@@ -32,10 +32,15 @@ function shortTime(at) {
   return new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+function fullDay(at) {
+  return new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
 function previewText(thread, me) {
   const m = thread.messages.at(-1);
   if (!m) return 'No messages';
-  const prefix = m.from === me ? 'You: ' : '';
+  const inChat = thread.people.includes(me);
+  const prefix = inChat ? (m.from === me ? 'You: ' : '') : (m.from ? `${m.from}: ` : '');
   if (m.text) return prefix + m.text;
   if (m.photos.length > 1) return `${prefix}Sent ${m.photos.length} photos`;
   if (m.photos.length === 1) return `${prefix}Sent a photo`;
@@ -49,9 +54,23 @@ function previewText(thread, me) {
   return `${prefix}Attachment`;
 }
 
-function NoteBubble({ thread, onPress }) {
+function HighlightText({ text, query, style }) {
+  const q = query.trim();
+  if (!q) return <Text style={style} numberOfLines={2}>{text}</Text>;
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx < 0) return <Text style={style} numberOfLines={2}>{text}</Text>;
+  return (
+    <Text style={style} numberOfLines={2}>
+      {text.slice(0, idx)}
+      <Text style={s.hitMatch}>{text.slice(idx, idx + q.length)}</Text>
+      {text.slice(idx + q.length)}
+    </Text>
+  );
+}
+
+function NoteBubble({ thread, me, onPress }) {
   const [avatar] = useSaved('avatar:' + thread.id);
-  const name = localStorage.getItem('nick:' + thread.id) || thread.title;
+  const name = chatTitle(thread, me);
   return (
     <Pressable style={s.noteItem} onPress={onPress}>
       <View style={s.noteRing}>
@@ -65,7 +84,7 @@ function NoteBubble({ thread, onPress }) {
 function ThreadRow({ thread, me, onPress }) {
   const [avatar] = useSaved('avatar:' + thread.id);
   const [hover, setHover] = useState(false);
-  const name = localStorage.getItem('nick:' + thread.id) || thread.title;
+  const name = chatTitle(thread, me);
   const lastAt = thread.messages.at(-1)?.at;
   return (
     <Pressable
@@ -86,6 +105,98 @@ function ThreadRow({ thread, me, onPress }) {
   );
 }
 
+function MessageHitRow({ hit, me, query, onPress }) {
+  const [avatar] = useSaved('avatar:' + hit.thread.id);
+  const chatName = chatTitle(hit.thread, me);
+  const inChat = hit.thread.people.includes(me);
+  const fromLabel = inChat
+    ? (hit.msg.from === me ? 'You' : (hit.thread.people.length > 2 ? hit.msg.from : ''))
+    : hit.msg.from;
+  return (
+    <Pressable style={s.hitRow} onPress={onPress}>
+      <Avatar uri={avatar} name={chatName} size={42} />
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
+          <Text style={s.threadName} numberOfLines={1}>{chatName}</Text>
+          <Text style={s.muted}>{fullDay(hit.msg.at)}</Text>
+        </View>
+        <HighlightText
+          text={fromLabel ? `${fromLabel}: ${hit.msg.text}` : hit.msg.text}
+          query={query}
+          style={s.threadPreview}
+        />
+      </View>
+    </Pressable>
+  );
+}
+
+function PinScreen({ title, subtitle, onComplete, onCancel }) {
+  const [digits, setDigits] = useState('');
+  const [error, setError] = useState('');
+
+  const press = async d => {
+    if (digits.length >= 4) return;
+    setError('');
+    const next = digits + d;
+    setDigits(next);
+    if (next.length === 4) {
+      const ok = await onComplete(next);
+      if (!ok) {
+        setError('Incorrect passcode');
+        setTimeout(() => setDigits(''), 280);
+      }
+    }
+  };
+
+  useEffect(() => {
+    const onKey = e => {
+      if (/^[0-9]$/.test(e.key)) press(e.key);
+      else if (e.key === 'Backspace') setDigits(d => d.slice(0, -1));
+      else if (e.key === 'Escape' && onCancel) onCancel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'back'];
+
+  return (
+    <View style={s.lockScreen}>
+      <Image source={require('./assets/icon.png')} style={[s.logoRing, { width: 58, height: 58, borderRadius: 18 }]} />
+      <Text style={s.lockTitle}>{title}</Text>
+      {!!subtitle && <Text style={s.lockSub}>{subtitle}</Text>}
+      <View style={s.pinDots}>
+        {[0, 1, 2, 3].map(i => (
+          <View key={i} style={[s.pinDot, i < digits.length && s.pinDotOn, !!error && s.pinDotErr]} />
+        ))}
+      </View>
+      <Text style={s.lockErr}>{error}</Text>
+      <View style={s.keypad}>
+        {keys.map((k, idx) => {
+          if (!k) return <View key={idx} style={s.keySpacer} />;
+          if (k === 'back') {
+            return (
+              <Pressable key={k} style={s.keyBtn} onPress={() => setDigits(d => d.slice(0, -1))}>
+                <Icon name="backspace" size={22} color="#f3f5f7" />
+              </Pressable>
+            );
+          }
+          return (
+            <Pressable key={k} style={s.keyBtn} onPress={() => press(k)}>
+              <Text style={s.keyText}>{k}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      {onCancel && (
+        <Pressable onPress={onCancel}>
+          <Text style={s.lockCancel}>Cancel</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
 export default function App() {
   const [data, setData] = useState(null);
   const [open, setOpen] = useState(null);
@@ -93,50 +204,70 @@ export default function App() {
   const [previous, setPrevious] = useState(null);
   const [query, setQuery] = useState('');
   const [picker, setPicker] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsMsg, setSettingsMsg] = useState('');
+  const [rev, setRev] = useState(0);
+  const [pinHash, setPinHash] = useState(() => localStorage.getItem('appPin') || '');
+  const [locked, setLocked] = useState(() => !!localStorage.getItem('appPin'));
+  const [pinSetup, setPinSetup] = useState(false);
 
   useEffect(() => {
     injectWebStyles();
-    load('folder').then(setPrevious).catch(() => {});
+    load('folder').then(setPrevious).catch(() => { });
   }, []);
 
-  const applyFolder = async folder => {
+  const applyFolder = async (incoming, merge = false) => {
+    const folder = merge && data ? mergeFolders(data.folder, incoming) : incoming;
     const threads = await readExport(folder);
-    if (!threads.length) return setStatus('No chats found. Pick the unzipped JSON export folder.');
+    if (!threads.length) return setStatus('No chats found. Pick the Instagram export folder or ZIP.');
     const names = [...new Set(threads.flatMap(t => t.people))];
     const savedMe = localStorage.getItem('me');
+    const suggested = guessMe(threads);
+    const nextMe = names.includes(savedMe) ? savedMe : suggested;
     setOpen(null);
-    setQuery('');
-    setData({ folder, threads, me: names.includes(savedMe) ? savedMe : guessMe(threads) });
+    if (!merge) setQuery('');
+    setSettingsOpen(false);
+    setData({ folder, threads, me: nextMe });
     setStatus('');
   };
 
-  const read = async root => {
-    setStatus('Reading your chats…');
-    await applyFolder(await openFolder(root));
+  const read = async (root, merge = false) => {
+    setStatus(merge ? 'Adding chats…' : 'Reading your chats…');
+    await applyFolder(await openFolder(root), merge);
   };
 
-  const pickFallback = () => new Promise(resolve => {
+  const pickFiles = ({ accept, directory }) => new Promise(resolve => {
     const input = document.createElement('input');
     input.type = 'file';
     input.multiple = true;
-    input.webkitdirectory = true;
+    if (accept) input.accept = accept;
+    if (directory) input.webkitdirectory = true;
     input.onchange = () => resolve(input.files?.length ? input.files : null);
     input.click();
   });
 
-  const guard = fn => () => fn().catch(e => e.name !== 'AbortError' && setStatus('Could not open the folder. ' + e.message));
+  const guard = fn => () => fn().catch(e => e.name !== 'AbortError' && setStatus('Could not open the export. ' + e.message));
 
   const choose = guard(async () => {
+    const merge = !!data;
     if (window.showDirectoryPicker) {
       const root = await window.showDirectoryPicker();
-      await save('folder', root);
-      await read(root);
+      if (!merge) await save('folder', root);
+      await read(root, merge);
       return;
     }
-    const list = await pickFallback();
+    const list = await pickFiles({ directory: true });
     if (!list) return;
-    setStatus('Reading your chats…');
-    await applyFolder(await openFileList(list));
+    setStatus(merge ? 'Adding chats…' : 'Reading your chats…');
+    await applyFolder(await openFileList(list), merge);
+  });
+
+  const chooseZip = guard(async () => {
+    const merge = !!data;
+    const list = await pickFiles({ accept: '.zip,application/zip' });
+    if (!list) return;
+    setStatus(merge ? 'Adding ZIP archive…' : 'Opening ZIP archive…');
+    await applyFolder(await openZips(list), merge);
   });
 
   const reopen = guard(async () => {
@@ -144,20 +275,111 @@ export default function App() {
     else setStatus('Folder permission was denied.');
   });
 
+  const handleBackup = async () => {
+    try {
+      const n = await exportSettings();
+      setSettingsMsg(`Saved ${n} items to backup file`);
+    } catch (e) {
+      setSettingsMsg('Backup failed: ' + e.message);
+    }
+  };
+
+  const handleRestore = async () => {
+    try {
+      const list = await pickFiles({ accept: '.json,application/json' });
+      if (!list) return;
+      const n = await importSettings(list[0]);
+      setRev(r => r + 1);
+      if (data) {
+        const savedMe = localStorage.getItem('me');
+        const names = [...new Set(data.threads.flatMap(t => t.people))];
+        if (savedMe && names.includes(savedMe)) setData({ ...data, me: savedMe });
+      }
+      setSettingsMsg(`Restored ${n} items`);
+    } catch (e) {
+      setSettingsMsg('Restore failed: ' + e.message);
+    }
+  };
+
+  const removePin = () => {
+    localStorage.removeItem('appPin');
+    setPinHash('');
+    setLocked(false);
+    setSettingsMsg('Passcode removed');
+  };
+
   const filtered = useMemo(() => {
     if (!data) return [];
     const q = query.trim().toLowerCase();
     if (!q) return data.threads;
     return data.threads.filter(t => {
-      const nick = localStorage.getItem('nick:' + t.id) || t.title;
-      return nick.toLowerCase().includes(q) || t.title.toLowerCase().includes(q);
+      const name = chatTitle(t, data.me);
+      return name.toLowerCase().includes(q) || t.title.toLowerCase().includes(q);
     });
+  }, [data, query, rev]);
+
+  const msgHits = useMemo(() => {
+    if (!data) return [];
+    const q = query.trim().toLowerCase();
+    if (q.length < 2) return [];
+    const out = [];
+    for (const thread of data.threads) {
+      const msgs = thread.messages;
+      for (let i = msgs.length - 1; i >= 0 && out.length < 100; i--) {
+        if (msgs[i].text.toLowerCase().includes(q)) out.push({ thread, msg: msgs[i], index: i });
+      }
+      if (out.length >= 100) break;
+    }
+    return out.sort((a, b) => b.msg.at - a.msg.at);
   }, [data, query]);
 
-  const names = useMemo(() => (data ? [...new Set(data.threads.flatMap(t => t.people))] : []), [data]);
+  const peopleStats = useMemo(() => {
+    if (!data) return [];
+    const counts = new Map();
+    for (const t of data.threads) {
+      for (const p of new Set(t.people)) {
+        counts.set(p, (counts.get(p) || 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }, [data]);
+  const topPerson = peopleStats[0]?.name || '';
 
   let screen;
-  if (!data) {
+  if (locked && pinHash) {
+    screen = (
+      <PinScreen
+        title="Reread is locked"
+        subtitle="Enter your 4-digit passcode"
+        onComplete={async pin => {
+          const h = await hashPin(pin);
+          if (h === pinHash) {
+            setLocked(false);
+            return true;
+          }
+          return false;
+        }}
+      />
+    );
+  } else if (pinSetup) {
+    screen = (
+      <PinScreen
+        title={pinHash ? 'Change passcode' : 'Set a passcode'}
+        subtitle="Choose 4 digits to lock this browser"
+        onCancel={() => setPinSetup(false)}
+        onComplete={async pin => {
+          const h = await hashPin(pin);
+          localStorage.setItem('appPin', h);
+          setPinHash(h);
+          setPinSetup(false);
+          setSettingsMsg('Passcode enabled');
+          return true;
+        }}
+      />
+    );
+  } else if (!data) {
     screen = (
       <View
         style={[
@@ -173,6 +395,10 @@ export default function App() {
             <Icon name="folder" size={18} color="#ffffff" />
             <Text style={s.primaryBtnText}>Choose export folder</Text>
           </Pressable>
+          <Pressable style={s.secondaryBtn} onPress={chooseZip}>
+            <Icon name="zip" size={18} color="#f3f5f7" />
+            <Text style={s.secondaryBtnText}>Import ZIP file(s)</Text>
+          </Pressable>
           {previous && (
             <Pressable style={s.secondaryBtn} onPress={reopen}>
               <Text style={s.secondaryBtnText}>Reopen {previous.name}</Text>
@@ -180,12 +406,12 @@ export default function App() {
           )}
         </View>
         {!!status && (
-          <Text style={[s.statusText, status.startsWith('Reading') && { color: '#a8a8a8' }]}>{status}</Text>
+          <Text style={[s.statusText, /^(Reading|Opening)/.test(status) && { color: '#a1a8b3' }]}>{status}</Text>
         )}
         <View style={s.stepsCard}>
           {[
-            'Unzip your Instagram JSON export',
-            'Select the folder to open your inbox',
+            'Download your Instagram JSON export',
+            'Pick the folder or drop the ZIP(s) directly',
             'Search, theme, and reread privately',
           ].map((label, idx) => (
             <View key={label} style={s.stepRow}>
@@ -198,69 +424,116 @@ export default function App() {
       </View>
     );
   } else if (open) {
-    screen = <Chat key={open.id} thread={open} folder={data.folder} me={data.me} back={() => setOpen(null)} />;
+    screen = (
+      <Chat
+        key={`${open.thread.id}:${open.jump}:${rev}`}
+        thread={open.thread}
+        folder={data.folder}
+        me={data.me}
+        initialJump={open.jump}
+        back={() => setOpen(null)}
+      />
+    );
   } else {
+    const isSearching = query.trim().length > 0;
     screen = (
       <View style={{ flex: 1, backgroundColor: '#0c1014' }}>
         <View style={s.inboxHeader}>
           <Pressable style={s.meBtn} onPress={() => setPicker(true)}>
             <Text style={s.inboxTitle}>{data.me || 'Inbox'}</Text>
-            <Icon name="chevronDown" size={18} color="#f5f5f5" />
+            <Icon name="chevronDown" size={18} color="#f3f5f7" />
           </Pressable>
-          <Pressable style={s.iconBtn} onPress={choose}>
-            <Icon name="folder" size={20} color="#f5f5f5" />
-          </Pressable>
+          <View style={s.headerActions}>
+            <Pressable style={s.iconBtn} onPress={chooseZip}>
+              <Icon name="zip" size={19} color="#f3f5f7" />
+            </Pressable>
+            <Pressable style={s.iconBtn} onPress={choose}>
+              <Icon name="folder" size={20} color="#f3f5f7" />
+            </Pressable>
+            <Pressable style={s.iconBtn} onPress={() => { setSettingsMsg(''); setSettingsOpen(true); }}>
+              <Icon name="settings" size={20} color="#f3f5f7" />
+            </Pressable>
+          </View>
         </View>
         <View style={s.searchWrap}>
-          <Icon name="search" size={16} color="#8e8e8e" />
+          <Icon name="search" size={16} color="#7c8594" />
           <TextInput
             style={s.searchInput}
-            placeholder="Search"
-            placeholderTextColor="#8e8e8e"
+            placeholder="Search chats or messages"
+            placeholderTextColor="#7c8594"
             value={query}
             onChangeText={setQuery}
           />
           {!!query && (
             <Pressable onPress={() => setQuery('')}>
-              <Icon name="close" size={16} color="#8e8e8e" />
+              <Icon name="close" size={16} color="#7c8594" />
             </Pressable>
           )}
         </View>
         <FlatList
+          key={rev}
           data={filtered}
           keyExtractor={t => t.id}
           ListHeaderComponent={(
             <View>
-              {!query && data.threads.length > 0 && (
+              {!isSearching && data.threads.length > 0 && (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.notesRow}>
                   {data.threads.slice(0, 12).map(t => (
-                    <NoteBubble key={t.id} thread={t} onPress={() => setOpen(t)} />
+                    <NoteBubble key={t.id} thread={t} me={data.me} onPress={() => setOpen({ thread: t, jump: -1 })} />
                   ))}
                 </ScrollView>
               )}
+              {(filtered.length > 0 || !isSearching) && (
+                <View style={s.sectionRow}>
+                  <Text style={s.sectionTitle}>{isSearching ? 'Chats' : 'Messages'}</Text>
+                  <Text style={s.sectionMeta}>{filtered.length} {filtered.length === 1 ? 'chat' : 'chats'}</Text>
+                </View>
+              )}
+            </View>
+          )}
+          ListEmptyComponent={!isSearching || !msgHits.length ? (
+            <View style={s.emptyTab}>
+              <Icon name="search" size={30} color="#3a3f47" />
+              <Text style={s.dim}>No matches found</Text>
+            </View>
+          ) : null}
+          renderItem={({ item }) => (
+            <ThreadRow thread={item} me={data.me} onPress={() => setOpen({ thread: item, jump: -1 })} />
+          )}
+          ListFooterComponent={isSearching && msgHits.length > 0 ? (
+            <View>
               <View style={s.sectionRow}>
                 <Text style={s.sectionTitle}>Messages</Text>
-                <Text style={s.sectionMeta}>{filtered.length} {filtered.length === 1 ? 'chat' : 'chats'}</Text>
+                <Text style={s.sectionMeta}>{msgHits.length >= 100 ? '100+' : msgHits.length} found</Text>
               </View>
+              {msgHits.map(hit => (
+                <MessageHitRow
+                  key={`${hit.thread.id}:${hit.index}`}
+                  hit={hit}
+                  me={data.me}
+                  query={query}
+                  onPress={() => setOpen({ thread: hit.thread, jump: hit.index })}
+                />
+              ))}
             </View>
-          )}
-          ListEmptyComponent={(
-            <View style={s.emptyTab}>
-              <Icon name="search" size={30} color="#3a3a3c" />
-              <Text style={s.dim}>No chats found</Text>
-            </View>
-          )}
-          renderItem={({ item }) => <ThreadRow thread={item} me={data.me} onPress={() => setOpen(item)} />}
+          ) : null}
           contentContainerStyle={{ paddingBottom: 24 }}
         />
         {picker && (
           <Pressable style={s.pickerBackdrop} onPress={() => setPicker(false)}>
-            <Pressable style={s.sheet} onPress={() => {}}>
+            <Pressable style={s.sheet} onPress={e => e?.stopPropagation?.()}>
               <View style={s.sheetHandle} />
-              <Text style={s.sheetTitle}>Which account is you?</Text>
+              <Text style={s.sheetTitle}>Which name is you?</Text>
+              <Text style={[s.settingsSub, { textAlign: 'center', marginTop: -8 }]}>
+                Your messages appear on the right
+              </Text>
               <ScrollView style={{ maxHeight: 300 }}>
-                {names.map(name => {
+                {peopleStats.map(({ name, count }) => {
                   const active = name === data.me;
+                  const total = data.threads.length;
+                  const sub = name === topPerson && total > 1
+                    ? `In ${count} of ${total} chats · Likely you`
+                    : `In ${count} of ${total} ${total === 1 ? 'chat' : 'chats'}`;
                   return (
                     <Pressable
                       key={name}
@@ -273,13 +546,85 @@ export default function App() {
                     >
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                         <Avatar name={name} size={36} />
-                        <Text style={s.accountName}>{name}</Text>
+                        <View>
+                          <Text style={s.accountName}>{name}</Text>
+                          <Text style={s.settingsSub}>{sub}</Text>
+                        </View>
                       </View>
                       {active && <Icon name="check" size={18} color="#0095f6" strokeWidth={2.5} />}
                     </Pressable>
                   );
                 })}
               </ScrollView>
+            </Pressable>
+          </Pressable>
+        )}
+        {settingsOpen && (
+          <Pressable style={s.pickerBackdrop} onPress={() => setSettingsOpen(false)}>
+            <Pressable style={s.sheet} onPress={e => e?.stopPropagation?.()}>
+              <View style={s.sheetHandle} />
+              <Text style={s.sheetTitle}>Settings</Text>
+              <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setPinSetup(true); }}>
+                <View style={s.settingsIcon}><Icon name="lock" size={18} color="#f3f5f7" /></View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.settingsTitle}>{pinHash ? 'Change passcode' : 'Set passcode lock'}</Text>
+                  <Text style={s.settingsSub}>4-digit lock stored locally as SHA-256</Text>
+                </View>
+              </Pressable>
+              {pinHash && (
+                <>
+                  <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setLocked(true); }}>
+                    <View style={s.settingsIcon}><Icon name="lock" size={18} color="#0095f6" /></View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.settingsTitle}>Lock now</Text>
+                      <Text style={s.settingsSub}>Require passcode to view chats</Text>
+                    </View>
+                  </Pressable>
+                  <Pressable style={s.settingsRow} onPress={removePin}>
+                    <View style={s.settingsIcon}><Icon name="trash" size={18} color="#ff6b6b" /></View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[s.settingsTitle, { color: '#ff6b6b' }]}>Remove passcode</Text>
+                      <Text style={s.settingsSub}>Disable the lock screen</Text>
+                    </View>
+                  </Pressable>
+                </>
+              )}
+              <Pressable style={s.settingsRow} onPress={chooseZip}>
+                <View style={s.settingsIcon}><Icon name="zip" size={18} color="#f3f5f7" /></View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.settingsTitle}>Add ZIP file(s)</Text>
+                  <Text style={s.settingsSub}>Merge more chats/media into this inbox</Text>
+                </View>
+              </Pressable>
+              <Pressable style={s.settingsRow} onPress={choose}>
+                <View style={s.settingsIcon}><Icon name="folder" size={18} color="#f3f5f7" /></View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.settingsTitle}>Add export folder</Text>
+                  <Text style={s.settingsSub}>Merge another folder into this inbox</Text>
+                </View>
+              </Pressable>
+              <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setOpen(null); setData(null); setQuery(''); }}>
+                <View style={s.settingsIcon}><Icon name="close" size={18} color="#ff6b6b" /></View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[s.settingsTitle, { color: '#ff6b6b' }]}>Close current chats</Text>
+                  <Text style={s.settingsSub}>Start fresh (keeps your pins, stars & themes)</Text>
+                </View>
+              </Pressable>
+              <Pressable style={s.settingsRow} onPress={handleBackup}>
+                <View style={s.settingsIcon}><Icon name="download" size={18} color="#f3f5f7" /></View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.settingsTitle}>Backup settings</Text>
+                  <Text style={s.settingsSub}>Export nicknames, themes, pins, stars & avatars</Text>
+                </View>
+              </Pressable>
+              <Pressable style={s.settingsRow} onPress={handleRestore}>
+                <View style={s.settingsIcon}><Icon name="upload" size={18} color="#f3f5f7" /></View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.settingsTitle}>Restore settings</Text>
+                  <Text style={s.settingsSub}>Import a Reread backup JSON file</Text>
+                </View>
+              </Pressable>
+              {!!settingsMsg && <Text style={s.settingsNote}>{settingsMsg}</Text>}
             </Pressable>
           </Pressable>
         )}

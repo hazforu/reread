@@ -40,7 +40,16 @@ export async function readExport(folder) {
     }
   }
   const list = Object.values(threads);
-  list.forEach(t => t.messages.sort((a, b) => a.at - b.at));
+  list.forEach(t => {
+    const seen = new Set();
+    t.messages = t.messages.filter(m => {
+      const k = `${m.at}:${m.from}:${m.text}:${m.link}:${m.photos.length}:${m.videos.length}:${m.audio.length}:${m.gifs.length}:${m.callDuration}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    t.messages.sort((a, b) => a.at - b.at);
+  });
   return list.sort((a, b) => (b.messages.at(-1)?.at || 0) - (a.messages.at(-1)?.at || 0));
 }
 
@@ -48,4 +57,14 @@ export function guessMe(threads) {
   const count = {};
   threads.forEach(t => t.people.forEach(p => (count[p] = (count[p] || 0) + 1)));
   return Object.keys(count).sort((a, b) => count[b] - count[a])[0];
+}
+
+export function chatTitle(thread, me) {
+  const nick = typeof localStorage !== 'undefined' ? localStorage.getItem('nick:' + thread.id) : '';
+  if (nick) return nick;
+  if (thread.people.length === 2) {
+    if (thread.people.includes(me)) return thread.people.find(p => p !== me) || thread.title;
+    return thread.people.join(' & ');
+  }
+  return thread.title;
 }
