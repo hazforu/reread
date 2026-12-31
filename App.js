@@ -4,35 +4,55 @@ import Chat, { Avatar, useSaved } from './Chat';
 import {
   appendWsSource,
   deleteWorkspaceData,
+  exportCleanZip,
   exportSettings,
   getActiveWs,
   getWorkspaces,
   hashPin,
   importSettings,
+  load,
   loadWsSources,
   mergeFolders,
   openFileList,
   openFolder,
   openWsSources,
   openZips,
+  restoreVaultBackup,
+  save,
   saveWorkspaces,
   saveWsSources,
   setActiveWs,
   sourceSummary,
   wsKey,
 } from './files';
-import { chatTitle, giphyInfo, guessMe, readExport } from './parse';
+import { buildThreadPayload, chatTitle, giphyInfo, guessMe, profileKey, readExport } from './parse';
 import useBack from './useBack';
 import Icon from './Icon';
 import s from './styles';
 
 function injectWebStyles() {
   if (typeof document === 'undefined' || document.getElementById('reread-styles')) return;
+  if (!document.querySelector('meta[name="theme-color"]')) {
+    const meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    meta.content = '#090b0e';
+    document.head.appendChild(meta);
+  }
   const style = document.createElement('style');
   style.id = 'reread-styles';
   style.textContent = `
-    html, body, #root { height: 100%; margin: 0; background: #090b0e; color: #f3f5f7; -webkit-font-smoothing: antialiased; overscroll-behavior-y: contain; }
-    * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #2f2f33 transparent; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+    html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overscroll-behavior-x: contain; }
+    html, body, #root { height: 100%; margin: 0; overflow-x: hidden; background: #090b0e; color: #f3f5f7; -webkit-font-smoothing: antialiased; overscroll-behavior-y: contain; }
+    * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #2f2f33 transparent; -webkit-tap-highlight-color: transparent; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+    input, textarea { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
+    img, svg, a { -webkit-user-drag: none; user-drag: none; }
+    [role="button"] { cursor: pointer; transition: opacity 120ms ease, background-color 120ms ease; }
+    [role="button"]:focus:not(:focus-visible) { outline: none; }
+    [role="button"]:focus-visible { outline: 2px solid rgba(0, 149, 246, 0.72); outline-offset: 2px; }
+    @media (hover: hover) and (pointer: fine) {
+      [data-selectable="1"] { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; cursor: text; }
+      [role="button"]:active { opacity: 0.78; }
+    }
     *::-webkit-scrollbar { width: 6px; height: 6px; }
     *::-webkit-scrollbar-track { background: transparent; }
     *::-webkit-scrollbar-thumb { background: #2f2f33; border-radius: 999px; }
@@ -96,7 +116,7 @@ function HighlightText({ text, query, style, inline }) {
 }
 
 function NoteBubble({ thread, me, wsId, onPress }) {
-  const [avatar] = useSaved(wsKey('avatar:' + thread.id, wsId));
+  const [avatar] = useSaved(wsKey('avatar:' + profileKey(thread, me), wsId));
   const name = chatTitle(thread, me, wsId);
   return (
     <Pressable style={s.noteItem} onPress={onPress}>
@@ -109,7 +129,7 @@ function NoteBubble({ thread, me, wsId, onPress }) {
 }
 
 function ThreadRow({ thread, me, wsId, selecting, selected, onPress, onLongPress }) {
-  const [avatar] = useSaved(wsKey('avatar:' + thread.id, wsId));
+  const [avatar] = useSaved(wsKey('avatar:' + profileKey(thread, me), wsId));
   const [hover, setHover] = useState(false);
   const name = chatTitle(thread, me, wsId);
   const lastAt = thread.messages.at(-1)?.at;
@@ -159,7 +179,7 @@ function hitSnippet(m) {
 }
 
 function MessageHitRow({ hit, me, wsId, query, onPress }) {
-  const [avatar] = useSaved(wsKey('avatar:' + hit.thread.id, wsId));
+  const [avatar] = useSaved(wsKey('avatar:' + profileKey(hit.thread, me), wsId));
   const chatName = chatTitle(hit.thread, me, wsId);
   const inChat = hit.thread.people.includes(me);
   const fromLabel = inChat
@@ -310,6 +330,7 @@ export default function App() {
   const [editingWsId, setEditingWsId] = useState('');
   const [editingName, setEditingName] = useState('');
   const [pendingWsId, setPendingWsId] = useState('');
+  const [deleteWs, setDeleteWs] = useState(null);
   const [data, setData] = useState(null);
   const [open, setOpen] = useState(null);
   const [status, setStatus] = useState('');
@@ -319,6 +340,7 @@ export default function App() {
   const [picker, setPicker] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState('');
+  const [exportingZip, setExportingZip] = useState(false);
   const [rev, setRev] = useState(0);
   const [hidden, setHidden] = useState(() => readList(wsKey('hiddenChats', getActiveWs())));
   const [merges, setMerges] = useState(() => readList(wsKey('merges', getActiveWs())));
@@ -334,11 +356,17 @@ export default function App() {
   useBack(selecting, () => setSelectedIds(new Set()));
   useBack(picker, () => setPicker(false));
   useBack(wsSwitcher, () => { setWsSwitcher(false); setEditingWsId(''); });
+  useBack(!!deleteWs, () => setDeleteWs(null));
   useBack(settingsOpen, () => setSettingsOpen(false));
   useBack(pinSetup, () => setPinSetup(false));
 
   useEffect(() => {
     injectWebStyles();
+    const onCtx = e => {
+      if (e.target?.closest?.('input, textarea, video')) return;
+      if (window.matchMedia?.('(pointer: coarse)').matches) e.preventDefault();
+    };
+    window.addEventListener('contextmenu', onCtx);
     loadWsSources('default').then(sources => {
       if (!sources.length) return;
       setWsList(prev => {
@@ -354,6 +382,7 @@ export default function App() {
         return next;
       });
     }).catch(() => { });
+    return () => window.removeEventListener('contextmenu', onCtx);
   }, []);
 
   const updateWsMeta = (id, patch) => {
@@ -425,6 +454,7 @@ export default function App() {
   }, [selecting]);
 
   const toggleSelect = id => {
+    if (typeof window !== 'undefined') window.getSelection?.()?.removeAllRanges?.();
     setSelectedIds(prev => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -457,22 +487,50 @@ export default function App() {
     }
   };
 
+  const migrateProfiles = async (threads, me, targetWsId) => {
+    const flag = wsKey('profileMig', targetWsId);
+    if (localStorage.getItem(flag)) return;
+    for (const t of threads) {
+      const pk = profileKey(t, me);
+      if (!pk || pk === t.id) continue;
+      for (const field of ['nick:', 'user:']) {
+        const oldKey = wsKey(field + t.id, targetWsId);
+        const newKey = wsKey(field + pk, targetWsId);
+        const val = localStorage.getItem(oldKey);
+        if (val && localStorage.getItem(newKey) === null) localStorage.setItem(newKey, val);
+      }
+      try {
+        const oldAv = wsKey('avatar:' + t.id, targetWsId);
+        const newAv = wsKey('avatar:' + pk, targetWsId);
+        const existingNew = await load(newAv);
+        if (!existingNew) {
+          const blob = await load(oldAv);
+          if (blob) await save(newAv, blob);
+        }
+      } catch { }
+    }
+    localStorage.setItem(flag, '1');
+  };
+
   const applyFolder = async (incoming, merge = false, targetWsId = wsId, nextMerges) => {
     const mergesToUse = nextMerges !== undefined ? nextMerges : readList(wsKey('merges', targetWsId));
     const folder = merge && data ? mergeFolders(data.folder, incoming) : incoming;
     const threads = await readExport(folder, mergesToUse);
     if (!threads.length) {
-      setStatus('No chats found. Pick the Instagram export folder or ZIP.');
+      setStatus('No chats found. Pick an Instagram JSON or HTML export folder or ZIP.');
       return false;
     }
+    const restoredCount = await restoreVaultBackup(incoming, targetWsId, true);
     const names = [...new Set(threads.flatMap(t => t.people))];
     const savedMe = localStorage.getItem(wsKey('me', targetWsId));
     const suggested = guessMe(threads);
     const nextMe = names.includes(savedMe) ? savedMe : suggested;
+    await migrateProfiles(threads, nextMe, targetWsId);
     setActiveWs(targetWsId);
     setWsId(targetWsId);
     setHidden(readList(wsKey('hiddenChats', targetWsId)));
     setMerges(mergesToUse);
+    if (restoredCount > 0) setRev(r => r + 1);
     if (!merge) {
       setOpen(null);
       setQuery('');
@@ -650,6 +708,36 @@ export default function App() {
     }
   };
 
+  const handleCleanZip = async () => {
+    if (!data || exportingZip) return;
+    if (!visibleThreads.length) {
+      setSettingsMsg('No visible chats to export');
+      return;
+    }
+    setExportingZip(true);
+    setSettingsMsg('Preparing clean backup ZIP…');
+    try {
+      const res = await exportCleanZip({
+        threads: visibleThreads,
+        folder: data.folder,
+        me: data.me,
+        wsId,
+        buildPayload: buildThreadPayload,
+        onProgress: msg => setSettingsMsg(msg),
+      });
+      if (res.cancelled) {
+        setSettingsMsg('');
+      } else {
+        const missNote = res.missing ? ` (${res.missing} missing skipped)` : '';
+        setSettingsMsg(`Saved clean ZIP · ${res.chats} ${res.chats === 1 ? 'chat' : 'chats'}, ${res.files} files${missNote}`);
+      }
+    } catch (e) {
+      setSettingsMsg('Clean ZIP export failed: ' + e.message);
+    } finally {
+      setExportingZip(false);
+    }
+  };
+
   const handleBackup = async () => {
     try {
       const n = await exportSettings(wsId);
@@ -798,7 +886,7 @@ export default function App() {
       >
         <Image source={require('./assets/icon.png')} style={s.logoRing} />
         <Text style={s.hero}>Reread</Text>
-        <Text style={s.subtitle}>Your deleted Instagram chats, back in one familiar place.</Text>
+        <Text style={s.subtitle}>Reread old or deleted Instagram chats from any JSON export — clean, searchable, and offline.</Text>
         <View style={{ width: '100%', maxWidth: 320, gap: 10, marginTop: 10 }}>
           <Pressable style={s.primaryBtn} onPress={choose}>
             <Icon name="folder" size={18} color="#ffffff" />
@@ -839,7 +927,12 @@ export default function App() {
                   </>
                 ) : (
                   <>
-                    <Pressable style={s.wsCardMain} onPress={() => openWorkspace(ws)}>
+                    <Pressable
+                      style={s.wsCardMain}
+                      delayLongPress={420}
+                      onPress={() => openWorkspace(ws)}
+                      onLongPress={() => setDeleteWs(ws)}
+                    >
                       <Avatar name={ws.name} size={34} />
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={s.wsName} numberOfLines={1}>{ws.name}</Text>
@@ -849,20 +942,18 @@ export default function App() {
                     <Pressable style={s.wsIconBtn} onPress={() => startRename(ws)}>
                       <Icon name="edit" size={15} color="#8f98a6" />
                     </Pressable>
-                    <Pressable style={s.wsIconBtn} onPress={() => removeWorkspace(ws.id)}>
-                      <Icon name="close" size={16} color="#8f98a6" />
-                    </Pressable>
                   </>
                 )}
               </View>
             ))}
+            <Text style={[s.wsSub, { textAlign: 'center', marginTop: 2, fontSize: 11.5 }]}>Hold an account to delete it</Text>
           </View>
         )}
         <View style={s.stepsCard}>
           {[
-            'Download your Instagram JSON export',
-            'Pick the folder or drop the ZIP(s) directly',
-            'Search, theme, and reread privately',
+            'Get an Instagram export (JSON recommended; HTML supported)',
+            'Open the folder, ZIP(s), or a Reread clean backup',
+            'Merge, customize, search, and reread privately',
           ].map((label, idx) => (
             <View key={label} style={s.stepRow}>
               <View style={s.stepNum}><Text style={s.stepNumText}>{idx + 1}</Text></View>
@@ -876,7 +967,7 @@ export default function App() {
   } else if (open) {
     screen = (
       <Chat
-        key={`${wsId}:${open.thread.id}:${open.thread.messages.length}:${open.jump}:${rev}`}
+        key={`${wsId}:${data.me}:${open.thread.id}:${open.thread.messages.length}:${open.jump}:${rev}`}
         thread={open.thread}
         folder={data.folder}
         me={data.me}
@@ -1082,6 +1173,7 @@ export default function App() {
                       onPress={() => {
                         localStorage.setItem(k('me'), name);
                         setData({ ...data, me: name });
+                        setRev(r => r + 1);
                         setPicker(false);
                       }}
                     >
@@ -1105,6 +1197,7 @@ export default function App() {
             <Pressable style={s.sheet} onPress={e => e?.stopPropagation?.()}>
               <View style={s.sheetHandle} />
               <Text style={s.sheetTitle}>Settings</Text>
+              <ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
               <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setWsSwitcher(true); }}>
                 <View style={s.settingsIcon}><Icon name="person" size={18} color="#0095f6" /></View>
                 <View style={{ flex: 1 }}>
@@ -1176,6 +1269,13 @@ export default function App() {
                   <Text style={s.settingsSub}>Start fresh (keeps your pins, stars & themes)</Text>
                 </View>
               </Pressable>
+              <Pressable style={s.settingsRow} onPress={handleCleanZip} disabled={exportingZip}>
+                <View style={s.settingsIcon}><Icon name="zip" size={18} color="#34d399" /></View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.settingsTitle}>{exportingZip ? 'Exporting clean ZIP…' : 'Export clean backup ZIP'}</Text>
+                  <Text style={s.settingsSub}>Visible chats only with media, avatars & edits</Text>
+                </View>
+              </Pressable>
               <Pressable style={s.settingsRow} onPress={handleBackup}>
                 <View style={s.settingsIcon}><Icon name="download" size={18} color="#f3f5f7" /></View>
                 <View style={{ flex: 1 }}>
@@ -1190,6 +1290,7 @@ export default function App() {
                   <Text style={s.settingsSub}>Import a Reread backup JSON file</Text>
                 </View>
               </Pressable>
+              </ScrollView>
               {!!settingsMsg && <Text style={s.settingsNote}>{settingsMsg}</Text>}
             </Pressable>
           </Pressable>
@@ -1226,7 +1327,9 @@ export default function App() {
                         <>
                           <Pressable
                             style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 }}
+                            delayLongPress={420}
                             onPress={() => (active ? setWsSwitcher(false) : openWorkspace(ws))}
+                            onLongPress={() => setDeleteWs(ws)}
                           >
                             <Avatar name={ws.name} size={36} />
                             <View style={{ flex: 1, minWidth: 0 }}>
@@ -1237,11 +1340,6 @@ export default function App() {
                           <Pressable style={s.wsIconBtn} onPress={() => startRename(ws)}>
                             <Icon name="edit" size={15} color="#8f98a6" />
                           </Pressable>
-                          {!active && (
-                            <Pressable style={s.wsIconBtn} onPress={() => removeWorkspace(ws.id)}>
-                              <Icon name="close" size={16} color="#8f98a6" />
-                            </Pressable>
-                          )}
                           {active && <Icon name="check" size={18} color="#0095f6" strokeWidth={2.5} />}
                         </>
                       )}
@@ -1275,7 +1373,35 @@ export default function App() {
 
   return (
     <View style={s.root}>
-      <View style={[s.page, width > 480 && s.pageFrame]}>{screen}</View>
+      <View style={[s.page, width > 480 && s.pageFrame]}>
+        {screen}
+        {deleteWs && (
+          <Pressable style={s.pickerBackdrop} onPress={() => setDeleteWs(null)}>
+            <Pressable style={s.sheet} onPress={e => e?.stopPropagation?.()}>
+              <View style={s.sheetHandle} />
+              <Text style={s.sheetTitle}>Delete "{deleteWs.name}"?</Text>
+              <Text style={[s.settingsSub, { textAlign: 'center', fontSize: 13, lineHeight: 19 }]}>
+                Removes this saved account and its local nicknames, themes, pins, stars, and avatars from this browser. Your original ZIP or folder files are not deleted.
+              </Text>
+              <View style={s.sheetBtnRow}>
+                <Pressable style={s.sheetBtn} onPress={() => setDeleteWs(null)}>
+                  <Text style={s.sheetBtnText}>Cancel</Text>
+                </Pressable>
+                <Pressable
+                  style={[s.sheetBtn, { backgroundColor: '#dc2626' }]}
+                  onPress={async () => {
+                    const id = deleteWs.id;
+                    setDeleteWs(null);
+                    await removeWorkspace(id);
+                  }}
+                >
+                  <Text style={[s.sheetBtnText, { color: '#ffffff' }]}>Delete</Text>
+                </Pressable>
+              </View>
+            </Pressable>
+          </Pressable>
+        )}
+      </View>
     </View>
   );
 }

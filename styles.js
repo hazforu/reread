@@ -547,8 +547,23 @@ export default StyleSheet.create({
   reelBottom: {
     position: 'absolute',
     left: 11,
+    right: 11,
     bottom: 11,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
     zIndex: 3,
+  },
+  reelCaption: {
+    color: 'rgba(255,255,255,0.92)',
+    fontSize: 11.5,
+    lineHeight: 15,
+    fontWeight: '500',
+    fontFamily: FONT,
+    flex: 1,
+    textShadowColor: 'rgba(0,0,0,0.65)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 5,
   },
   reelBadge: {
     width: 26,

@@ -1,4 +1,4 @@
-import { BlobReader, BlobWriter, TextWriter, ZipReader, configure } from '@zip.js/zip.js/index-native.cjs';
+import { BlobReader, BlobWriter, TextReader, TextWriter, ZipReader, ZipWriter, configure } from '@zip.js/zip.js/index-native.cjs';
 
 configure({ useWebWorkers: false });
 
@@ -29,13 +29,15 @@ const tail = p => p.replace(/\\/g, '/').split('/').filter(Boolean).slice(-3).joi
 const isRemote = uri => /^https?:\/\//i.test(uri || '');
 const remoteUrl = uri => uri.trim().replace(/^http:\/\//i, 'https://');
 
+const isChatFile = p => p.toLowerCase().endsWith('.json') || /(?:^|\/)message_\d+\.html?$/i.test(p);
+
 export async function openFolder(root) {
   const json = {}, media = new Map();
   async function walk(dir, path) {
     for await (const [name, h] of dir.entries()) {
       const p = `${path}/${name}`;
       if (h.kind === 'directory') await walk(h, p);
-      else if (name.toLowerCase().endsWith('.json')) json[p] = h;
+      else if (isChatFile(p)) json[p] = h;
       else media.set(tail(p), h);
     }
   }
@@ -48,6 +50,11 @@ export async function openFolder(root) {
       if (isRemote(uri)) return remoteUrl(uri);
       const h = media.get(tail(uri));
       return h ? URL.createObjectURL(await h.getFile()) : null;
+    },
+    blob: async uri => {
+      if (!uri || isRemote(uri)) return null;
+      const h = media.get(tail(uri));
+      return h ? h.getFile() : null;
     },
   };
 }
@@ -68,7 +75,7 @@ export async function openFileList(list) {
   const json = {}, media = new Map();
   for (const f of Array.from(list || [])) {
     const p = (f.webkitRelativePath || f.name).replace(/\\/g, '/');
-    if (f.name.toLowerCase().endsWith('.json')) putUnique(json, p, f);
+    if (isChatFile(p)) putUnique(json, p, f);
     else media.set(tail(p), f);
   }
   return {
@@ -79,6 +86,10 @@ export async function openFileList(list) {
       if (isRemote(uri)) return remoteUrl(uri);
       const f = media.get(tail(uri));
       return f ? URL.createObjectURL(f) : null;
+    },
+    blob: async uri => {
+      if (!uri || isRemote(uri)) return null;
+      return media.get(tail(uri)) || null;
     },
   };
 }
@@ -120,7 +131,7 @@ export async function openZips(list) {
     for (const entry of entries) {
       if (entry.directory) continue;
       const p = entry.filename.replace(/\\/g, '/');
-      if (p.toLowerCase().endsWith('.json')) putUnique(json, p, entry);
+      if (isChatFile(p)) putUnique(json, p, entry);
       else media.set(tail(p), entry);
     }
   }
@@ -135,6 +146,13 @@ export async function openZips(list) {
       const isAudio = /(?:^|\/)(?:audio|audio_files|voice)\//i.test(uri);
       const blob = await entry.getData(new BlobWriter(mimeFor(entry.filename, isAudio)));
       return URL.createObjectURL(blob);
+    },
+    blob: async uri => {
+      if (!uri || isRemote(uri)) return null;
+      const entry = media.get(tail(uri));
+      if (!entry) return null;
+      const isAudio = /(?:^|\/)(?:audio|audio_files|voice)\//i.test(uri);
+      return entry.getData(new BlobWriter(mimeFor(entry.filename, isAudio)));
     },
   };
 }
@@ -159,6 +177,7 @@ export function mergeFolders(a, b) {
       return ref ? ref.src.file(ref.key) : a.file(n);
     },
     url: async uri => (await b.url(uri)) || (await a.url(uri)),
+    blob: async uri => (b.blob ? await b.blob(uri) : null) || (a.blob ? await a.blob(uri) : null),
   };
 }
 
@@ -447,4 +466,207 @@ export async function importSettings(file, wsId) {
     }
   }
   return count;
+}
+
+function safeName(raw, fallback) {
+  const s = (raw || '').replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48);
+  return s || fallback;
+}
+
+function extFromMime(type, fallback = 'png') {
+  const map = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif', 'image/heic': 'heic' };
+  return map[(type || '').toLowerCase()] || fallback;
+}
+
+function remapThreadKey(baseKey, idMap) {
+  const sep = baseKey.indexOf(':');
+  if (sep < 0) return baseKey;
+  const field = baseKey.slice(0, sep + 1);
+  const rest = baseKey.slice(sep + 1);
+  const pIdx = rest.indexOf('::');
+  const oldTid = pIdx >= 0 ? rest.slice(0, pIdx) : rest;
+  const suffix = pIdx >= 0 ? rest.slice(pIdx) : '';
+  const newTid = idMap.get(oldTid);
+  return newTid ? `${field}${newTid}${suffix}` : null;
+}
+
+export async function restoreVaultBackup(folder, wsId, merge = false) {
+  const names = Object.keys(folder?.files || {});
+  const backupName = names.find(n => /(?:^|\/)reread-backup\.json$/i.test(n));
+  if (!backupName) return 0;
+  let data;
+  try {
+    data = JSON.parse(await folder.file(backupName).async('string'));
+  } catch {
+    return 0;
+  }
+  if (!data || data.app !== 'reread-vault') return 0;
+  const prefix = wsPrefix(wsId);
+  let count = 0;
+  for (const [k, v] of Object.entries(data.prefs || {})) {
+    if (!isPrefKey(k) || k === 'hiddenChats' || k === 'merges' || typeof v !== 'string') continue;
+    const dest = prefix + k;
+    if (merge && localStorage.getItem(dest) !== null) continue;
+    localStorage.setItem(dest, v);
+    count++;
+  }
+  for (const [k, assetPath] of Object.entries(data.assets || {})) {
+    if (!isBlobKey(k) || typeof assetPath !== 'string') continue;
+    const dest = prefix + k;
+    try {
+      if (merge && await load(dest)) continue;
+      const blob = folder.blob ? await folder.blob(assetPath) : null;
+      if (blob instanceof Blob) {
+        await save(dest, blob);
+        count++;
+      }
+    } catch { }
+  }
+  return count;
+}
+
+export async function exportCleanZip({ threads, folder, me, wsId, buildPayload, onProgress }) {
+  const filename = `reread-clean-${new Date().toISOString().slice(0, 10)}.zip`;
+  let fileWriter = null;
+  let blobWriter = null;
+  if (typeof window !== 'undefined' && window.showSaveFilePicker) {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: filename,
+        types: [{ description: 'ZIP archive', accept: { 'application/zip': ['.zip'] } }],
+      });
+      fileWriter = await handle.createWritable();
+    } catch (e) {
+      if (e.name === 'AbortError') return { cancelled: true };
+      fileWriter = null;
+    }
+  }
+  if (!fileWriter) blobWriter = new BlobWriter('application/zip');
+  const writer = new ZipWriter(fileWriter || blobWriter, { zip64: true });
+  const idMap = new Map();
+  const usedSlugs = new Set();
+  const uriTasks = [];
+  for (let i = 0; i < threads.length; i++) {
+    const t = threads[i];
+    const rawSlug = t.id.replace(/\\/g, '/').split('/').filter(Boolean).pop() || `chat_${i + 1}`;
+    const base = safeName(rawSlug, `chat_${i + 1}`);
+    let slug = base;
+    let n = 2;
+    while (usedSlugs.has(slug)) slug = `${base}_${n++}`;
+    usedSlugs.add(slug);
+    idMap.set(t.id, `messages/inbox/${slug}`);
+    const seen = new Set();
+    const queue = (list, subdir) => {
+      for (const u of list) {
+        if (!u || isRemote(u) || seen.has(u)) continue;
+        seen.add(u);
+        uriTasks.push({ tid: t.id, uri: u, subdir });
+      }
+    };
+    for (const m of t.messages) {
+      queue(m.photos, 'photos');
+      queue(m.videos, 'videos');
+      queue(m.audio, 'audio');
+      queue(m.gifs || [], 'gifs');
+      if (m.sticker) queue([m.sticker], 'stickers');
+    }
+  }
+
+  const prefix = wsPrefix(wsId);
+  const prefs = {};
+  if (me) prefs.me = me;
+  for (let i = 0; i < localStorage.length; i++) {
+    const full = localStorage.key(i);
+    if (!full) continue;
+    let base = full;
+    if (prefix) {
+      if (!full.startsWith(prefix)) continue;
+      base = full.slice(prefix.length);
+    } else if (full.startsWith('ws:')) continue;
+    if (!PREF_PREFIXES.some(p => base.startsWith(p))) continue;
+    const remapped = remapThreadKey(base, idMap);
+    if (remapped) prefs[remapped] = localStorage.getItem(full);
+  }
+
+  const assets = {};
+  const assetEntries = [];
+  try {
+    const keys = await listKeys();
+    for (const full of keys) {
+      if (typeof full !== 'string') continue;
+      let base = full;
+      if (prefix) {
+        if (!full.startsWith(prefix)) continue;
+        base = full.slice(prefix.length);
+      } else if (full.startsWith('ws:')) continue;
+      if (!isBlobKey(base)) continue;
+      const remapped = remapThreadKey(base, idMap);
+      if (!remapped) continue;
+      const blob = await load(full);
+      if (blob instanceof Blob) {
+        const assetPath = `reread_assets/${assetEntries.length + 1}_${safeName(remapped.replace(/:/g, '_'), 'img')}.${extFromMime(blob.type)}`;
+        assets[remapped] = assetPath;
+        assetEntries.push({ path: assetPath, blob });
+      }
+    }
+  } catch { }
+
+  const total = uriTasks.length + assetEntries.length;
+  let done = 0;
+  let packed = 0;
+  let missing = 0;
+  const perThreadMap = new Map();
+  for (const t of threads) perThreadMap.set(t.id, new Map());
+
+  for (let i = 0; i < uriTasks.length; i++) {
+    const item = uriTasks[i];
+    done++;
+    if (done === 1 || done % 5 === 0 || done === total) {
+      onProgress?.(`Packing ${done} / ${total} files…`);
+    }
+    try {
+      const b = folder?.blob ? await folder.blob(item.uri) : null;
+      if (b instanceof Blob) {
+        const newTid = idMap.get(item.tid);
+        const origBase = item.uri.replace(/\\/g, '/').split('/').pop() || 'file';
+        const zipPath = `${newTid}/${item.subdir}/${i + 1}_${safeName(origBase, 'file')}`;
+        await writer.add(zipPath, new BlobReader(b), { level: 0 });
+        perThreadMap.get(item.tid).set(item.uri, zipPath);
+        packed++;
+      } else {
+        missing++;
+      }
+    } catch {
+      missing++;
+    }
+  }
+
+  for (const a of assetEntries) {
+    done++;
+    onProgress?.(`Packing ${done} / ${total} files…`);
+    await writer.add(a.path, new BlobReader(a.blob), { level: 0 });
+    packed++;
+  }
+
+  for (const t of threads) {
+    const newTid = idMap.get(t.id);
+    const map = perThreadMap.get(t.id);
+    const payload = buildPayload(t, t.title, u => (map.has(u) ? map.get(u) : u));
+    await writer.add(`${newTid}/message_1.json`, new TextReader(JSON.stringify(payload)), { level: 6 });
+  }
+
+  const meta = { app: 'reread-vault', version: 1, exportedAt: Date.now(), prefs, assets };
+  await writer.add('reread-backup.json', new TextReader(JSON.stringify(meta)), { level: 6 });
+  const outBlob = await writer.close();
+
+  if (blobWriter && outBlob) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(outBlob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+  return { chats: threads.length, files: packed, missing, cancelled: false };
 }

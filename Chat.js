@@ -1,7 +1,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Image, Linking, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { load, save, wsKey } from './files';
-import { chatTitle, exportThreadJson, giphyInfo } from './parse';
+import { chatTitle, exportThreadJson, giphyInfo, profileKey } from './parse';
 import useBack from './useBack';
 import s from './styles';
 import Icon from './Icon';
@@ -255,6 +255,7 @@ function GifCard({ info, link, compact, onOpen, onMenu }) {
         src,
         alt: info.isSticker ? 'Sticker' : 'GIF',
         loading: 'lazy',
+        draggable: false,
         onError,
         style: {
           maxWidth: compact ? '100%' : (info.isSticker ? 170 : 230),
@@ -271,7 +272,7 @@ function GifCard({ info, link, compact, onOpen, onMenu }) {
   );
 }
 
-function Shared({ link, owner, reactions, ringColor, mine, compact, onOpen, onMenu }) {
+function Shared({ link, owner, shareText, reactions, ringColor, mine, compact, onOpen, onMenu }) {
   const [show, setShow] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef(null);
@@ -331,6 +332,9 @@ function Shared({ link, owner, reactions, ringColor, mine, compact, onOpen, onMe
               <View style={s.reelBadge}>
                 <Icon name="playFill" size={12} color="#1a1a1a" fill="#1a1a1a" strokeWidth={0.5} />
               </View>
+              {!!shareText && (
+                <Text style={s.reelCaption} numberOfLines={2}>{shareText}</Text>
+              )}
             </View>
           </Pressable>
         )}
@@ -477,6 +481,7 @@ function Media({ folder, uri, kind, onOpen, onMenu, style, fit, tile, fullscreen
             src: url,
             alt: 'GIF',
             loading: 'lazy',
+            draggable: false,
             style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' },
           })}
         </Pressable>
@@ -488,6 +493,7 @@ function Media({ folder, uri, kind, onOpen, onMenu, style, fit, tile, fullscreen
           {h('img', {
             src: url,
             alt: sticker ? 'Sticker' : 'GIF',
+            draggable: false,
             style: { width: '100%', height: '100%', objectFit: 'contain', display: 'block' },
           })}
         </Pressable>
@@ -499,6 +505,7 @@ function Media({ folder, uri, kind, onOpen, onMenu, style, fit, tile, fullscreen
           src: url,
           alt: sticker ? 'Sticker' : 'GIF',
           loading: 'lazy',
+          draggable: false,
           style: {
             maxWidth: sticker ? 170 : 230,
             maxHeight: sticker ? 170 : 280,
@@ -616,6 +623,7 @@ function renderMarked(text, query) {
 
 export default function Chat({ thread, folder, me, wsId = 'default', back, initialJump = -1, initialQuery = '', allThreads = [], onMerge, onHide }) {
   const k = name => wsKey(name, wsId);
+  const pk = profileKey(thread, me);
   const all = thread.messages;
   const last = () => ({ from: Math.max(0, all.length - STEP), to: all.length, mark: -1 });
   const [win, setWin] = useState(() => (
@@ -638,12 +646,12 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
   const [saved, setSaved] = useState(() => new Set(readJson(k('saved:' + thread.id), [])));
   const [pinned, setPinned] = useState(() => localStorage.getItem(k('pin:' + thread.id)) || '');
   const [copiedIdx, setCopiedIdx] = useState(-1);
-  const [user, setUser] = useState(() => localStorage.getItem(k('user:' + thread.id)) || '');
+  const [user, setUser] = useState(() => localStorage.getItem(k('user:' + pk)) || '');
   const [count, setCount] = useState(60);
   const [theme, setTheme] = useState(() => THEMES[Number(localStorage.getItem(k('theme:' + thread.id)))] || THEMES[0]);
   const [full, setFull] = useState(null);
-  const [nick, setNick] = useState(() => localStorage.getItem(k('nick:' + thread.id)) || '');
-  const [avatar, pickAvatar] = useSaved(k('avatar:' + thread.id));
+  const [nick, setNick] = useState(() => localStorage.getItem(k('nick:' + pk)) || '');
+  const [avatar, pickAvatar] = useSaved(k('avatar:' + pk));
   const [wall, pickWall, clearWall] = useSaved(k('wall:' + thread.id));
   const scroll = useRef(null);
   const marked = useRef(null);
@@ -807,13 +815,13 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
   const saveUser = v => {
     const u = v.replace(/[^\w.]/g, '');
     setUser(u);
-    if (u) localStorage.setItem(k('user:' + thread.id), u);
-    else localStorage.removeItem(k('user:' + thread.id));
+    if (u) localStorage.setItem(k('user:' + pk), u);
+    else localStorage.removeItem(k('user:' + pk));
   };
   const rename = v => {
     setNick(v);
-    if (v) localStorage.setItem(k('nick:' + thread.id), v);
-    else localStorage.removeItem(k('nick:' + thread.id));
+    if (v) localStorage.setItem(k('nick:' + pk), v);
+    else localStorage.removeItem(k('nick:' + pk));
   };
   const choose = idx => {
     setTheme(THEMES[idx]);
@@ -1063,6 +1071,7 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
                       <Shared
                         link={m.link}
                         owner={m.shareOwner}
+                        shareText={m.shareText}
                         reactions={!m.text ? m.reactions : ''}
                         ringColor={theme.bg}
                         mine={mine}
@@ -1076,8 +1085,8 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
                             mine && { backgroundImage: theme.grad },
                           ]}
                         >
-                          <Pressable onPress={openTextMenu} onLongPress={openMenu} style={{ cursor: 'auto' }}>
-                            <Text style={[s.text, { userSelect: 'text' }, !mine && { color: '#f3f5f7' }]}>
+                          <Pressable onPress={openTextMenu} onLongPress={openMenu}>
+                            <Text dataSet={{ selectable: '1' }} style={[s.text, !mine && { color: '#f3f5f7' }]}>
                               {renderMarked(m.text, win.mark === i ? markQuery : '')}
                             </Text>
                           </Pressable>
@@ -1150,8 +1159,8 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
                         </View>
                       )}
                       {!!m.text && (
-                        <Pressable onPress={openTextMenu} onLongPress={openMenu} style={{ cursor: 'auto' }}>
-                          <Text style={[s.text, { userSelect: 'text' }, !mine && { color: '#f3f5f7' }]}>
+                        <Pressable onPress={openTextMenu} onLongPress={openMenu}>
+                          <Text dataSet={{ selectable: '1' }} style={[s.text, !mine && { color: '#f3f5f7' }]}>
                             {renderMarked(m.text, win.mark === i ? markQuery : '')}
                           </Text>
                         </Pressable>
@@ -1161,6 +1170,7 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
                           <Shared
                             link={m.link}
                             owner={m.shareOwner}
+                            shareText={m.shareText}
                             mine={mine}
                             compact={IG_MEDIA.test(m.link)}
                             onOpen={gifLink ? () => setFull({ list: [{ u: gifLink.url, kind: gifLink.mp4 ? 'video' : 'gif' }], k: 0 }) : undefined}
@@ -1359,7 +1369,7 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
                     })}
                     {(tab === 'play' || tab === 'link') && media[tab].slice(0, count / 6).map(({ m, i }) => (
                       <View key={i} style={s.listCard}>
-                        <Shared link={m.link} owner={m.shareOwner} compact />
+                        <Shared link={m.link} owner={m.shareOwner} shareText={m.shareText} compact />
                         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                           <Text style={s.muted}>{fullDay(m.at)}</Text>
                           <Pressable onPress={() => jump(i)}>

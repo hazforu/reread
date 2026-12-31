@@ -7,7 +7,8 @@
     "web": {
       "name": "Reread",
       "favicon": "./assets/favicon.png",
-      "backgroundColor": "#090b0e"
+      "backgroundColor": "#090b0e",
+      "themeColor": "#090b0e"
     }
   }
 }

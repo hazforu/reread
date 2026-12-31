@@ -101,7 +101,159 @@ function canonicalThreadKey(name) {
   const end = norm.lastIndexOf('/');
   if (start >= 0 && end > start) return norm.slice(start, end);
   if (end >= 0) return norm.slice(0, end);
-  return /^message_\d+\.json$/i.test(norm) ? 'root' : norm.replace(/\.json$/i, '');
+  return /^message_\d+\.(?:json|html?)$/i.test(norm) ? 'root' : norm.replace(/\.(?:json|html?)$/i, '');
+}
+
+const DATE_TEXT_RE = /\b(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+\d{4}|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{4}|\d{4}-\d{2}-\d{2})\b/i;
+const MEDIA_EXT_RE = /\.(jpg|jpeg|png|webp|gif|avif|heic|mp4|mov|webm|3gp|m4a|aac|mp3|wav|ogg|opus|flac)(?:[?#].*)?$/i;
+
+function safeDecode(u) {
+  try { return decodeURIComponent(u); }
+  catch { return u; }
+}
+
+function parseHtmlTime(str) {
+  if (!str) return 0;
+  const cleaned = normText(str).replace(/(\d{1,2}:\d{2})\s*([ap])\.?\s*m\.?/i, '$1 $2m');
+  const t = Date.parse(cleaned);
+  return Number.isFinite(t) ? t : 0;
+}
+
+function leadEmoji(str) {
+  const gs = splitGraphemes((str || '').trim());
+  if (!gs.length) return '';
+  let out = '';
+  for (const g of gs) {
+    if (/[A-Za-z0-9]/.test(g)) break;
+    if (/\s/.test(g)) continue;
+    out += g;
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+function parseHtmlExport(html, fallbackTitle = 'Unknown') {
+  if (typeof DOMParser === 'undefined') return null;
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const titleEl = doc.querySelector('header h1, main h1, h1, title');
+  const title = normText(titleEl?.textContent || '').replace(/\s*-\s*Instagram.*$/i, '') || fallbackTitle;
+  const blocks = Array.from(doc.querySelectorAll('section._a6-g, div._a6-g, div.pam._3-95._2ph-._a6-g, div.pam'));
+  let candidates = blocks;
+  if (!candidates.length) {
+    const root = doc.querySelector('main, [role="main"]') || doc.body;
+    candidates = Array.from(root?.children || []).filter(el => el.tagName === 'DIV' || el.tagName === 'SECTION');
+  }
+  const messages = [];
+  const people = new Set();
+  for (const el of candidates) {
+    const senderEl = el.querySelector('h2, ._a6-h, ._2pio');
+    const sender = normText(senderEl?.textContent || '');
+    if (!sender || /^participants:?$/i.test(sender)) continue;
+    const timeEl = el.querySelector('._a6-o, ._2lem, time');
+    let timeText = normText(timeEl?.textContent || '');
+    if (!DATE_TEXT_RE.test(timeText)) {
+      const children = Array.from(el.children);
+      const last = children.at(-1);
+      if (last && DATE_TEXT_RE.test(last.textContent || '')) timeText = normText(last.textContent || '');
+    }
+    const at = parseHtmlTime(timeText);
+    if (!at) continue;
+    const bodyEl = el.querySelector('._a6-p, ._2let');
+    if (!bodyEl) continue;
+    const clone = bodyEl.cloneNode(true);
+    const photos = [];
+    const videos = [];
+    const audio = [];
+    const gifs = [];
+    let sticker = '';
+    let link = '';
+    const pushMedia = (raw, tag) => {
+      if (!raw || /^data:/i.test(raw)) return;
+      const u = /^https?:\/\//i.test(raw) ? raw.trim() : safeDecode(raw.replace(/\\/g, '/').replace(/^\.\//, ''));
+      const low = u.toLowerCase();
+      if (tag === 'video' || /\.(mp4|mov|webm|3gp)(?:[?#].*)?$/i.test(low)) {
+        if (/(?:^|\/)(?:audio|audio_files|voice)\//i.test(low)) {
+          if (!audio.includes(u)) audio.push(u);
+        } else if (!videos.includes(u)) {
+          videos.push(u);
+        }
+      } else if (tag === 'audio' || /\.(m4a|aac|mp3|wav|ogg|opus|flac)(?:[?#].*)?$/i.test(low)) {
+        if (!audio.includes(u)) audio.push(u);
+      } else if (/\/stickers?\//i.test(low)) {
+        sticker = u;
+      } else if (/\/gifs?\//i.test(low) || /\.gif(?:[?#].*)?$/i.test(low)) {
+        if (!gifs.includes(u)) gifs.push(u);
+      } else if (!photos.includes(u)) {
+        photos.push(u);
+      }
+    };
+    clone.querySelectorAll('img').forEach(img => {
+      pushMedia(img.getAttribute('src'), 'img');
+      img.remove();
+    });
+    clone.querySelectorAll('video').forEach(v => {
+      pushMedia(v.getAttribute('src') || v.querySelector('source')?.getAttribute('src'), 'video');
+      v.remove();
+    });
+    clone.querySelectorAll('audio').forEach(a => {
+      pushMedia(a.getAttribute('src') || a.querySelector('source')?.getAttribute('src'), 'audio');
+      a.remove();
+    });
+    const reactions = [];
+    clone.querySelectorAll('ul._a6-q, ul').forEach(ul => {
+      const items = Array.from(ul.querySelectorAll('li'));
+      if (items.length && items.every(li => !!leadEmoji(li.textContent))) {
+        items.forEach(li => reactions.push({ reaction: leadEmoji(li.textContent) }));
+        ul.remove();
+      }
+    });
+    clone.querySelectorAll('a').forEach(a => {
+      const href = (a.getAttribute('href') || '').trim();
+      const label = normText(a.textContent || '');
+      if (!href || /^mailto:/i.test(href) || /^#/.test(href)) return;
+      if (!/^https?:\/\//i.test(href) && MEDIA_EXT_RE.test(href)) {
+        pushMedia(href, 'a');
+        if (/click for (audio|video)|^$/i.test(label)) a.remove();
+        return;
+      }
+      if (/^https?:\/\//i.test(href)) {
+        if (!link) link = href;
+        if (label === href || /^click for (audio|video)$/i.test(label)) a.remove();
+      }
+    });
+    clone.querySelectorAll('script, style').forEach(n => n.remove());
+    clone.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
+    clone.querySelectorAll('div, p').forEach(n => n.append('\n'));
+    const rawLines = [];
+    const textSrc = clone.textContent || '';
+    for (const part of textSrc.split(/\n+/)) {
+      const line = normText(part);
+      if (!line || /^click for (audio|video)$/i.test(line)) continue;
+      rawLines.push(line);
+    }
+    const content = rawLines.join('\n').trim();
+    people.add(sender);
+    const msg = { sender_name: sender, timestamp_ms: at, from_html: true };
+    if (content) msg.content = content;
+    if (photos.length) msg.photos = photos.map(uri => ({ uri }));
+    if (videos.length) msg.videos = videos.map(uri => ({ uri }));
+    if (audio.length) msg.audio_files = audio.map(uri => ({ uri }));
+    if (gifs.length) msg.gifs = gifs.map(uri => ({ uri }));
+    if (sticker) msg.sticker = { uri: sticker };
+    if (link) msg.share = { link };
+    if (reactions.length) msg.reactions = reactions;
+    messages.push(msg);
+  }
+  const partEl = Array.from(doc.querySelectorAll('div, p')).find(el => /^participants:/i.test(normText(el.textContent || '')));
+  if (partEl) {
+    const names = normText(partEl.textContent || '').replace(/^participants:\s*/i, '').split(',').map(x => x.trim()).filter(Boolean);
+    names.forEach(n => people.add(n));
+  }
+  return {
+    title,
+    participants: [...people].map(name => ({ name })),
+    messages,
+  };
 }
 
 function dedupeMessages(list) {
@@ -109,8 +261,10 @@ function dedupeMessages(list) {
   const out = [];
   for (const m of list) {
     let dup = -1;
-    for (let j = out.length - 1; j >= 0 && Math.abs(m.at - out[j].at) <= 2500; j--) {
+    for (let j = out.length - 1; j >= 0 && Math.abs(m.at - out[j].at) <= 60_000; j--) {
       const o = out[j];
+      const maxGap = (m.fromHtml || o.fromHtml) ? 60_000 : 2500;
+      if (Math.abs(m.at - o.at) > maxGap) continue;
       if (
         o.from === m.from &&
         o.text === m.text &&
@@ -130,8 +284,10 @@ function dedupeMessages(list) {
     if (dup < 0) {
       out.push(m);
     } else {
-      const merged = mergeReactions(out[dup].reactions, m.reactions);
-      if (merged !== out[dup].reactions) out[dup] = { ...out[dup], reactions: merged };
+      const prev = out[dup];
+      const merged = mergeReactions(prev.reactions, m.reactions);
+      const prefer = prev.fromHtml && !m.fromHtml ? m : prev;
+      out[dup] = merged !== prefer.reactions ? { ...prefer, reactions: merged } : prefer;
     }
   }
   return out;
@@ -165,12 +321,18 @@ export function giphyInfo(raw) {
 }
 
 export async function readExport(folder, mergePairs = []) {
-  const names = Object.keys(folder.files).filter(n => /(?:^|\/)(?:message_\d+|reread-chat-.+)\.json$/i.test(n));
+  const names = Object.keys(folder.files).filter(n => /(?:^|\/)(?:message_\d+\.(?:json|html?)|reread-chat-.+\.json)$/i.test(n));
   const threads = {};
   for (const name of names) {
     let data;
     try {
-      data = JSON.parse(await folder.file(name).async('string'));
+      const raw = await folder.file(name).async('string');
+      if (/\.html?$/i.test(name)) {
+        const folderName = name.replace(/\\/g, '/').split('/').slice(-2, -1)[0] || 'Unknown';
+        data = parseHtmlExport(raw, folderName);
+      } else {
+        data = JSON.parse(raw);
+      }
     } catch { continue; }
     if (!data || !Array.isArray(data.messages)) continue;
     const people = arr(data.participants).map(p => fix(p?.name)).filter(Boolean);
@@ -221,6 +383,7 @@ export async function readExport(folder, mergePairs = []) {
         at: m.timestamp_ms || 0,
         text,
         isSystem: false,
+        fromHtml: !!m.from_html,
         photos,
         videos,
         audio,
@@ -277,10 +440,19 @@ export function guessMe(threads) {
   return Object.keys(count).sort((a, b) => count[b] - count[a])[0] || '';
 }
 
+export function profileKey(thread, me) {
+  if (thread && Array.isArray(thread.people) && thread.people.length === 2 && thread.people.includes(me)) {
+    const other = thread.people.find(p => p !== me);
+    if (other) return `${thread.id}::${other}`;
+  }
+  return thread?.id || '';
+}
+
 export function chatTitle(thread, me, wsId) {
   const id = wsId || (typeof localStorage !== 'undefined' ? localStorage.getItem('activeWorkspace') : '');
   const prefix = id && id !== 'default' ? `ws:${id}:` : '';
-  const nick = typeof localStorage !== 'undefined' ? localStorage.getItem(`${prefix}nick:${thread.id}`) : '';
+  const pk = profileKey(thread, me);
+  const nick = typeof localStorage !== 'undefined' ? localStorage.getItem(`${prefix}nick:${pk}`) : '';
   if (nick) return nick;
   if (thread.people.length === 2) {
     if (thread.people.includes(me)) return thread.people.find(p => p !== me) || thread.title;
@@ -289,20 +461,19 @@ export function chatTitle(thread, me, wsId) {
   return thread.title;
 }
 
-export function exportThreadJson(thread, me, wsId) {
-  const title = chatTitle(thread, me, wsId);
-  const payload = {
-    app: 'reread-chat',
+export function buildThreadPayload(thread, title, mapUri) {
+  const wrap = uri => (mapUri ? mapUri(uri) : uri);
+  return {
     title,
     participants: thread.people.map(name => ({ name })),
     messages: thread.messages.slice().reverse().map(m => {
       const obj = { sender_name: m.from, timestamp_ms: m.at };
       if (m.text) obj.content = m.text;
-      if (m.photos.length) obj.photos = m.photos.map(uri => ({ uri }));
-      if (m.videos.length) obj.videos = m.videos.map(uri => ({ uri }));
-      if (m.audio.length) obj.audio_files = m.audio.map(uri => ({ uri }));
-      if (m.gifs?.length) obj.gifs = m.gifs.map(uri => ({ uri }));
-      if (m.sticker) obj.sticker = { uri: m.sticker };
+      if (m.photos.length) obj.photos = m.photos.map(uri => ({ uri: wrap(uri) }));
+      if (m.videos.length) obj.videos = m.videos.map(uri => ({ uri: wrap(uri) }));
+      if (m.audio.length) obj.audio_files = m.audio.map(uri => ({ uri: wrap(uri) }));
+      if (m.gifs?.length) obj.gifs = m.gifs.map(uri => ({ uri: wrap(uri) }));
+      if (m.sticker) obj.sticker = { uri: wrap(m.sticker) };
       if (typeof m.callDuration === 'number') obj.call_duration = m.callDuration;
       if (m.link) {
         obj.share = { link: m.link };
@@ -313,6 +484,11 @@ export function exportThreadJson(thread, me, wsId) {
       return obj;
     }),
   };
+}
+
+export function exportThreadJson(thread, me, wsId) {
+  const title = chatTitle(thread, me, wsId);
+  const payload = { app: 'reread-chat', ...buildThreadPayload(thread, title) };
   const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
