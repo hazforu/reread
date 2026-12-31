@@ -40,6 +40,8 @@ const PATHS = {
   download: 'M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14',
   upload: 'M12 15V4M7.5 8.5L12 4l4.5 4.5M5 19h14',
   backspace: 'M9 6h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9l-6-6zM12 10l4 4M16 10l-4 4',
+  edit: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',
+  plus: 'M12 5v14M5 12h14',
 };
 
 export default function Icon({ name, size = 22, color = '#f5f5f5', strokeWidth = 1.9, fill = 'none' }) {

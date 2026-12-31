@@ -1,8 +1,27 @@
-import { useEffect, useMemo, useState } from 'react';
+import { createElement as h, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Image, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import Chat, { Avatar, useSaved } from './Chat';
-import { exportSettings, hashPin, importSettings, load, mergeFolders, openFileList, openFolder, openZips, save } from './files';
-import { chatTitle, guessMe, readExport } from './parse';
+import {
+  appendWsSource,
+  deleteWorkspaceData,
+  exportSettings,
+  getActiveWs,
+  getWorkspaces,
+  hashPin,
+  importSettings,
+  loadWsSources,
+  mergeFolders,
+  openFileList,
+  openFolder,
+  openWsSources,
+  openZips,
+  saveWorkspaces,
+  saveWsSources,
+  setActiveWs,
+  sourceSummary,
+  wsKey,
+} from './files';
+import { chatTitle, giphyInfo, guessMe, readExport } from './parse';
 import useBack from './useBack';
 import Icon from './Icon';
 import s from './styles';
@@ -19,6 +38,8 @@ function injectWebStyles() {
     *::-webkit-scrollbar-thumb { background: #2f2f33; border-radius: 999px; }
     *::-webkit-scrollbar-thumb:hover { background: #48484a; }
     ::selection { background: rgba(0, 149, 246, 0.4); color: #ffffff; }
+    [data-swipe-time="1"] { opacity: var(--ro, 0); transition: var(--rt, opacity 200ms ease-out); }
+    [data-swipe-row="1"] { transform: translateX(var(--rx, 0px)); transition: var(--rxt, transform 220ms cubic-bezier(0.22, 1, 0.36, 1)); }
   `;
   document.head.appendChild(style);
 }
@@ -48,30 +69,35 @@ function previewText(thread, me) {
   if (m.videos.length) return `${prefix}Sent a video`;
   if (m.audio.length) return `${prefix}Sent a voice message`;
   if (m.gifs?.length) return `${prefix}Sent a GIF`;
+  if (m.sticker) return `${prefix}Sent a sticker`;
   if (typeof m.callDuration === 'number') return m.callDuration > 0 ? 'Audio call' : 'Missed call';
+  if (m.link) {
+    const gif = giphyInfo(m.link);
+    if (gif) return `${prefix}Sent a ${gif.isSticker ? 'sticker' : 'GIF'}`;
+  }
   if (/instagram\.com\/(?:[^/]+\/)?reel\//.test(m.link)) return `${prefix}Sent a reel`;
   if (/instagram\.com\/(?:[^/]+\/)?(p|tv)\//.test(m.link)) return `${prefix}Sent a post`;
   if (m.link) return `${prefix}Sent a link`;
   return `${prefix}Attachment`;
 }
 
-function HighlightText({ text, query, style }) {
+function HighlightText({ text, query, style, inline }) {
   const q = query.trim();
-  if (!q) return <Text style={style} numberOfLines={2}>{text}</Text>;
-  const idx = text.toLowerCase().indexOf(q.toLowerCase());
-  if (idx < 0) return <Text style={style} numberOfLines={2}>{text}</Text>;
-  return (
-    <Text style={style} numberOfLines={2}>
+  const idx = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
+  if (idx < 0) return inline ? text : <Text style={style} numberOfLines={2}>{text}</Text>;
+  const body = (
+    <>
       {text.slice(0, idx)}
       <Text style={s.hitMatch}>{text.slice(idx, idx + q.length)}</Text>
       {text.slice(idx + q.length)}
-    </Text>
+    </>
   );
+  return inline ? body : <Text style={style} numberOfLines={2}>{body}</Text>;
 }
 
-function NoteBubble({ thread, me, onPress }) {
-  const [avatar] = useSaved('avatar:' + thread.id);
-  const name = chatTitle(thread, me);
+function NoteBubble({ thread, me, wsId, onPress }) {
+  const [avatar] = useSaved(wsKey('avatar:' + thread.id, wsId));
+  const name = chatTitle(thread, me, wsId);
   return (
     <Pressable style={s.noteItem} onPress={onPress}>
       <View style={s.noteRing}>
@@ -82,10 +108,10 @@ function NoteBubble({ thread, me, onPress }) {
   );
 }
 
-function ThreadRow({ thread, me, selecting, selected, onPress, onLongPress }) {
-  const [avatar] = useSaved('avatar:' + thread.id);
+function ThreadRow({ thread, me, wsId, selecting, selected, onPress, onLongPress }) {
+  const [avatar] = useSaved(wsKey('avatar:' + thread.id, wsId));
   const [hover, setHover] = useState(false);
-  const name = chatTitle(thread, me);
+  const name = chatTitle(thread, me, wsId);
   const lastAt = thread.messages.at(-1)?.at;
   return (
     <Pressable
@@ -113,13 +139,33 @@ function ThreadRow({ thread, me, selecting, selected, onPress, onLongPress }) {
   );
 }
 
-function MessageHitRow({ hit, me, query, onPress }) {
-  const [avatar] = useSaved('avatar:' + hit.thread.id);
-  const chatName = chatTitle(hit.thread, me);
+function hitSnippet(m) {
+  if (m.text) return m.text;
+  if (m.photos.length > 1) return `${m.photos.length} photos`;
+  if (m.photos.length === 1) return 'Photo';
+  if (m.videos.length) return 'Video';
+  if (m.audio.length) return 'Voice message';
+  if (m.gifs?.length) return 'GIF';
+  if (m.sticker) return 'Sticker';
+  if (typeof m.callDuration === 'number') return m.callDuration > 0 ? 'Audio call' : 'Missed call';
+  if (m.link) {
+    const gif = giphyInfo(m.link);
+    if (gif) return gif.isSticker ? 'Sticker' : 'GIF';
+  }
+  if (/instagram\.com\/(?:[^/]+\/)?reel\//.test(m.link)) return 'Reel';
+  if (/instagram\.com\/(?:[^/]+\/)?(p|tv)\//.test(m.link)) return 'Post';
+  if (m.link) return 'Link';
+  return 'Attachment';
+}
+
+function MessageHitRow({ hit, me, wsId, query, onPress }) {
+  const [avatar] = useSaved(wsKey('avatar:' + hit.thread.id, wsId));
+  const chatName = chatTitle(hit.thread, me, wsId);
   const inChat = hit.thread.people.includes(me);
   const fromLabel = inChat
     ? (hit.msg.from === me ? 'You' : (hit.thread.people.length > 2 ? hit.msg.from : ''))
     : hit.msg.from;
+  const snippet = hitSnippet(hit.msg);
   return (
     <Pressable style={s.hitRow} onPress={onPress}>
       <Avatar uri={avatar} name={chatName} size={42} />
@@ -128,11 +174,16 @@ function MessageHitRow({ hit, me, query, onPress }) {
           <Text style={s.threadName} numberOfLines={1}>{chatName}</Text>
           <Text style={s.muted}>{fullDay(hit.msg.at)}</Text>
         </View>
-        <HighlightText
-          text={fromLabel ? `${fromLabel}: ${hit.msg.text}` : hit.msg.text}
-          query={query}
-          style={s.threadPreview}
-        />
+        {hit.msg.text ? (
+          <Text style={s.threadPreview} numberOfLines={2}>
+            {fromLabel ? `${fromLabel}: ` : ''}
+            <HighlightText text={snippet} query={query} style={s.threadPreview} inline />
+          </Text>
+        ) : (
+          <Text style={s.threadPreview} numberOfLines={2}>
+            {fromLabel ? `${fromLabel}: ` : ''}{snippet}
+          </Text>
+        )}
       </View>
     </Pressable>
   );
@@ -141,30 +192,57 @@ function MessageHitRow({ hit, me, query, onPress }) {
 function PinScreen({ title, subtitle, onComplete, onCancel }) {
   const [digits, setDigits] = useState('');
   const [error, setError] = useState('');
+  const busyRef = useRef(false);
+  const timerRef = useRef(null);
+  const digitsRef = useRef('');
+  digitsRef.current = digits;
+
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+  }, []);
 
   const press = async d => {
-    if (digits.length >= 4) return;
+    if (busyRef.current || digitsRef.current.length >= 4) return;
     setError('');
-    const next = digits + d;
+    const next = digitsRef.current + d;
+    digitsRef.current = next;
     setDigits(next);
     if (next.length === 4) {
-      const ok = await onComplete(next);
+      busyRef.current = true;
+      let ok = false;
+      try {
+        ok = await onComplete(next);
+      } catch {
+        ok = false;
+      }
       if (!ok) {
         setError('Incorrect passcode');
-        setTimeout(() => setDigits(''), 280);
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          digitsRef.current = '';
+          setDigits('');
+          busyRef.current = false;
+        }, 280);
+      } else {
+        busyRef.current = false;
       }
     }
   };
 
+  const pressRef = useRef(press);
+  pressRef.current = press;
+  const cancelRef = useRef(onCancel);
+  cancelRef.current = onCancel;
+
   useEffect(() => {
     const onKey = e => {
-      if (/^[0-9]$/.test(e.key)) press(e.key);
-      else if (e.key === 'Backspace') setDigits(d => d.slice(0, -1));
-      else if (e.key === 'Escape' && onCancel) onCancel();
+      if (/^[0-9]$/.test(e.key)) pressRef.current(e.key);
+      else if (e.key === 'Backspace' && !busyRef.current) setDigits(d => d.slice(0, -1));
+      else if (e.key === 'Escape' && cancelRef.current) cancelRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, []);
 
   const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'back'];
 
@@ -215,35 +293,129 @@ function readList(key) {
   }
 }
 
+function makeWsId() {
+  return 'ws_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+}
+
+function wsLabelFrom(source, fallback) {
+  if (source?.name) return source.name.replace(/\.zip$/i, '');
+  return fallback || 'Saved Account';
+}
+
 export default function App() {
   const { width } = useWindowDimensions();
+  const [wsList, setWsList] = useState(() => getWorkspaces());
+  const [wsId, setWsId] = useState(() => getActiveWs());
+  const [wsSwitcher, setWsSwitcher] = useState(false);
+  const [editingWsId, setEditingWsId] = useState('');
+  const [editingName, setEditingName] = useState('');
+  const [pendingWsId, setPendingWsId] = useState('');
   const [data, setData] = useState(null);
   const [open, setOpen] = useState(null);
   const [status, setStatus] = useState('');
-  const [previous, setPrevious] = useState(null);
   const [query, setQuery] = useState('');
+  const [searchDate, setSearchDate] = useState('');
+  const [searchSort, setSearchSort] = useState('new');
   const [picker, setPicker] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState('');
   const [rev, setRev] = useState(0);
-  const [hidden, setHidden] = useState(() => readList('hiddenChats'));
-  const [merges, setMerges] = useState(() => readList('merges'));
+  const [hidden, setHidden] = useState(() => readList(wsKey('hiddenChats', getActiveWs())));
+  const [merges, setMerges] = useState(() => readList(wsKey('merges', getActiveWs())));
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [pinHash, setPinHash] = useState(() => localStorage.getItem('appPin') || '');
   const [locked, setLocked] = useState(() => !!localStorage.getItem('appPin'));
   const [pinSetup, setPinSetup] = useState(false);
   const selecting = selectedIds.size > 0;
+  const activeWs = wsList.find(w => w.id === wsId) || null;
+  const k = name => wsKey(name, wsId);
 
-  useBack(!!open, () => setOpen(null));
+  useBack(!!open, () => { setOpen(null); setRev(r => r + 1); });
   useBack(selecting, () => setSelectedIds(new Set()));
   useBack(picker, () => setPicker(false));
+  useBack(wsSwitcher, () => { setWsSwitcher(false); setEditingWsId(''); });
   useBack(settingsOpen, () => setSettingsOpen(false));
   useBack(pinSetup, () => setPinSetup(false));
 
   useEffect(() => {
     injectWebStyles();
-    load('folder').then(setPrevious).catch(() => {});
+    loadWsSources('default').then(sources => {
+      if (!sources.length) return;
+      setWsList(prev => {
+        if (prev.some(w => w.id === 'default')) {
+          const next = prev.map(w => (w.id === 'default' && !w.summary ? { ...w, summary: sourceSummary(sources) } : w));
+          saveWorkspaces(next);
+          return next;
+        }
+        if (prev.length) return prev;
+        const name = (sources[0].name || 'Main Account').replace(/\.zip$/i, '');
+        const next = [{ id: 'default', name, updatedAt: Date.now(), summary: sourceSummary(sources) }];
+        saveWorkspaces(next);
+        return next;
+      });
+    }).catch(() => { });
   }, []);
+
+  const updateWsMeta = (id, patch) => {
+    setWsList(prev => {
+      const next = prev.map(w => (w.id === id ? { ...w, ...patch } : w));
+      saveWorkspaces(next);
+      return next;
+    });
+  };
+
+  const upsertWorkspace = async (id, name, source, isAdd) => {
+    const existing = isAdd ? await loadWsSources(id) : [];
+    const nextSources = source ? await appendWsSource(existing, source) : existing;
+    if (source || !isAdd) await saveWsSources(id, nextSources);
+    const summary = sourceSummary(nextSources);
+    const now = Date.now();
+    setWsList(prev => {
+      const found = prev.some(w => w.id === id);
+      const next = found
+        ? prev.map(w => (w.id === id ? { ...w, updatedAt: now, summary } : w))
+        : [{ id, name, updatedAt: now, summary }, ...prev];
+      next.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      saveWorkspaces(next);
+      return next;
+    });
+  };
+
+  const startRename = ws => {
+    setEditingWsId(ws.id);
+    setEditingName(ws.name);
+  };
+
+  const commitRename = () => {
+    const trimmed = editingName.trim();
+    if (editingWsId && trimmed) updateWsMeta(editingWsId, { name: trimmed });
+    setEditingWsId('');
+    setEditingName('');
+  };
+
+  const removeWorkspace = async id => {
+    await deleteWorkspaceData(id);
+    const next = wsList.filter(w => w.id !== id);
+    saveWorkspaces(next);
+    setWsList(next);
+    if (editingWsId === id) setEditingWsId('');
+    if (pendingWsId === id) setPendingWsId('');
+    if (wsId === id) {
+      const fallback = next[0]?.id || 'default';
+      setActiveWs(fallback);
+      setWsId(fallback);
+      setHidden(readList(wsKey('hiddenChats', fallback)));
+      setMerges(readList(wsKey('merges', fallback)));
+      if (data) {
+        setOpen(null);
+        setData(null);
+        setQuery('');
+        setSearchDate('');
+        setSelectedIds(new Set());
+        setWsSwitcher(false);
+      }
+    }
+  };
 
   useEffect(() => {
     if (!selecting) return;
@@ -263,84 +435,99 @@ export default function App() {
 
   const hideSelected = () => {
     const next = [...new Set([...hidden, ...selectedIds])];
-    localStorage.setItem('hiddenChats', JSON.stringify(next));
+    localStorage.setItem(k('hiddenChats'), JSON.stringify(next));
     setHidden(next);
     setSelectedIds(new Set());
   };
 
   const mergeSelected = async () => {
     if (!data || selectedIds.size < 2) return;
-    const ids = [...selectedIds];
-    const targetId = ids[0];
-    const newPairs = ids.slice(1).map(src => [targetId, src]);
-    const nextMerges = [...merges, ...newPairs];
-    localStorage.setItem('merges', JSON.stringify(nextMerges));
-    setMerges(nextMerges);
-    const threads = await readExport(data.folder, nextMerges);
-    setData({ ...data, threads });
-    setSelectedIds(new Set());
+    try {
+      const ids = [...selectedIds];
+      const targetId = ids[0];
+      const newPairs = ids.slice(1).map(src => [targetId, src]);
+      const nextMerges = [...merges, ...newPairs];
+      localStorage.setItem(k('merges'), JSON.stringify(nextMerges));
+      setMerges(nextMerges);
+      const threads = await readExport(data.folder, nextMerges);
+      setData({ ...data, threads });
+      setSelectedIds(new Set());
+    } catch (e) {
+      setStatus('Could not merge chats. ' + e.message);
+    }
   };
 
-  const applyFolder = async (incoming, merge = false, nextMerges = merges) => {
+  const applyFolder = async (incoming, merge = false, targetWsId = wsId, nextMerges) => {
+    const mergesToUse = nextMerges !== undefined ? nextMerges : readList(wsKey('merges', targetWsId));
     const folder = merge && data ? mergeFolders(data.folder, incoming) : incoming;
-    const threads = await readExport(folder, nextMerges);
-    if (!threads.length) return setStatus('No chats found. Pick the Instagram export folder or ZIP.');
+    const threads = await readExport(folder, mergesToUse);
+    if (!threads.length) {
+      setStatus('No chats found. Pick the Instagram export folder or ZIP.');
+      return false;
+    }
     const names = [...new Set(threads.flatMap(t => t.people))];
-    const savedMe = localStorage.getItem('me');
+    const savedMe = localStorage.getItem(wsKey('me', targetWsId));
     const suggested = guessMe(threads);
     const nextMe = names.includes(savedMe) ? savedMe : suggested;
+    setActiveWs(targetWsId);
+    setWsId(targetWsId);
+    setHidden(readList(wsKey('hiddenChats', targetWsId)));
+    setMerges(mergesToUse);
     if (!merge) {
       setOpen(null);
       setQuery('');
+      setSearchDate('');
+      setSelectedIds(new Set());
+      setPendingWsId('');
     }
     setSettingsOpen(false);
+    setWsSwitcher(false);
     setData({ folder, threads, me: nextMe });
     setStatus('');
+    return true;
   };
 
   const mergeChats = async (targetId, sourceId) => {
     if (!data) return;
-    const nextMerges = [...merges, [targetId, sourceId]];
-    localStorage.setItem('merges', JSON.stringify(nextMerges));
-    setMerges(nextMerges);
-    const threads = await readExport(data.folder, nextMerges);
-    const nextThread = threads.find(t => t.id === targetId) || null;
-    setData({ ...data, threads });
-    setOpen(nextThread ? { thread: nextThread, jump: -1 } : null);
+    try {
+      const nextMerges = [...merges, [targetId, sourceId]];
+      localStorage.setItem(k('merges'), JSON.stringify(nextMerges));
+      setMerges(nextMerges);
+      const threads = await readExport(data.folder, nextMerges);
+      const nextThread = threads.find(t => t.id === targetId) || null;
+      setData({ ...data, threads });
+      setOpen(nextThread ? { thread: nextThread, jump: -1 } : null);
+    } catch (e) {
+      setStatus('Could not merge chats. ' + e.message);
+    }
   };
 
   const hideChat = id => {
     const next = [...new Set([...hidden, id])];
-    localStorage.setItem('hiddenChats', JSON.stringify(next));
+    localStorage.setItem(k('hiddenChats'), JSON.stringify(next));
     setHidden(next);
     setOpen(null);
   };
 
   const restoreHidden = () => {
-    localStorage.removeItem('hiddenChats');
+    localStorage.removeItem(k('hiddenChats'));
     setHidden([]);
     setSettingsMsg('Hidden chats restored');
   };
 
   const undoMerges = async () => {
-    localStorage.removeItem('merges');
-    setMerges([]);
-    if (data) {
-      const threads = await readExport(data.folder, []);
-      setOpen(null);
-      setData({ ...data, threads });
+    try {
+      localStorage.removeItem(k('merges'));
+      setMerges([]);
+      if (data) {
+        const threads = await readExport(data.folder, []);
+        setOpen(null);
+        setData({ ...data, threads });
+      }
+      setSettingsMsg('Merged chats split back apart');
+    } catch (e) {
+      setSettingsMsg('Undo failed: ' + e.message);
     }
-    setSettingsMsg('Merged chats split back apart');
-  };
-
-  const clearSaved = async () => {
-    await save('folder', null).catch(() => {});
-    setPrevious(null);
-  };
-
-  const read = async (root, merge = false) => {
-    setStatus(merge ? 'Adding chats…' : 'Reading your chats…');
-    await applyFolder(await openFolder(root), merge);
   };
 
   const pickFiles = ({ accept, directory }) => new Promise(resolve => {
@@ -357,72 +544,106 @@ export default function App() {
 
   const choose = guard(async () => {
     const merge = !!data;
+    const targetId = merge ? wsId : (pendingWsId || makeWsId());
+    const useExisting = merge || !!pendingWsId;
     if (window.showDirectoryPicker) {
       const root = await window.showDirectoryPicker();
-      if (!merge) {
-        await save('folder', root).catch(() => {});
-        setPrevious(root);
+      setStatus(merge ? 'Adding chats…' : 'Reading your chats…');
+      const ok = await applyFolder(await openFolder(root), merge, targetId);
+      if (ok) {
+        const src = { kind: 'dir', name: root.name || 'Folder', handle: root };
+        await upsertWorkspace(targetId, wsLabelFrom(src, 'Folder'), src, useExisting);
       }
-      await read(root, merge);
       return;
     }
     const list = await pickFiles({ directory: true });
     if (!list) return;
     setStatus(merge ? 'Adding chats…' : 'Reading your chats…');
-    await applyFolder(await openFileList(list), merge);
+    const ok = await applyFolder(await openFileList(list), merge, targetId);
+    if (ok) {
+      const firstDir = (list[0]?.webkitRelativePath || '').split('/')[0] || 'Folder';
+      await upsertWorkspace(targetId, firstDir, null, useExisting);
+    }
   });
 
   const chooseZip = guard(async () => {
     const merge = !!data;
+    const targetId = merge ? wsId : (pendingWsId || makeWsId());
+    const useExisting = merge || !!pendingWsId;
+    let handles = null;
     if (window.showOpenFilePicker) {
       try {
-        const handles = await window.showOpenFilePicker({
+        handles = await window.showOpenFilePicker({
           multiple: true,
           types: [{ description: 'ZIP archives', accept: { 'application/zip': ['.zip'] } }],
         });
-        if (!handles?.length) return;
-        const files = await Promise.all(handles.map(h => h.getFile()));
-        if (!merge) {
-          const entry = { kind: 'zips', name: handles.length === 1 ? handles[0].name : `${handles.length} ZIP files`, handles };
-          await save('folder', entry).catch(() => {});
-          setPrevious(entry);
-        }
-        setStatus(merge ? 'Adding ZIP archive…' : 'Opening ZIP archive…');
-        await applyFolder(await openZips(files), merge);
-        return;
       } catch (e) {
         if (e.name === 'AbortError') return;
+        handles = null;
       }
+    }
+    if (handles) {
+      if (!handles.length) return;
+      const files = await Promise.all(handles.map(f => f.getFile()));
+      setStatus(merge ? 'Adding ZIP archive…' : 'Opening ZIP archive…');
+      const ok = await applyFolder(await openZips(files), merge, targetId);
+      if (ok) {
+        const src = {
+          kind: 'zips',
+          name: handles.length === 1 ? handles[0].name : `${handles.length} ZIPs`,
+          handles,
+        };
+        await upsertWorkspace(targetId, wsLabelFrom(src, 'ZIP Export'), src, useExisting);
+      }
+      return;
     }
     const list = await pickFiles({ accept: '.zip,application/zip' });
     if (!list) return;
     setStatus(merge ? 'Adding ZIP archive…' : 'Opening ZIP archive…');
-    await applyFolder(await openZips(list), merge);
+    const ok = await applyFolder(await openZips(list), merge, targetId);
+    if (ok) {
+      const label = list.length === 1 ? list[0].name.replace(/\.zip$/i, '') : `${list.length} ZIPs`;
+      await upsertWorkspace(targetId, label, null, useExisting);
+    }
   });
 
-  const reopen = async () => {
-    if (!previous) return;
+  const openWorkspace = async ws => {
     try {
-      if (previous.kind === 'zips' && Array.isArray(previous.handles)) {
-        const files = [];
-        for (const h of previous.handles) {
-          if (await h.requestPermission({ mode: 'read' }) !== 'granted') {
-            setStatus('File permission was denied.');
-            return;
-          }
-          files.push(await h.getFile());
-        }
-        setStatus('Opening ZIP archive…');
-        await applyFolder(await openZips(files));
+      const sources = await loadWsSources(ws.id);
+      if (!sources.length) {
+        setPendingWsId(ws.id);
+        setWsSwitcher(false);
+        setSettingsOpen(false);
+        setOpen(null);
+        setData(null);
+        setStatus(`Select the folder or ZIP(s) to open "${ws.name}" — your edits are saved.`);
         return;
       }
-      if (await previous.requestPermission({ mode: 'read' }) === 'granted') await read(previous);
-      else setStatus('Folder permission was denied.');
+      setStatus(`Opening ${ws.name}…`);
+      const folder = await openWsSources(sources);
+      if (!folder) return;
+      const ok = await applyFolder(folder, false, ws.id);
+      if (ok) updateWsMeta(ws.id, { updatedAt: Date.now(), summary: sourceSummary(sources) });
     } catch (e) {
       if (e.name === 'AbortError') return;
-      if (e.name === 'NotFoundError' || e.name === 'InvalidStateError' || e.name === 'TypeError') {
-        await clearSaved();
-        setStatus('That file or folder was moved or deleted. Pick it again.');
+      if (e.name === 'PermissionDenied') {
+        setStatus(e.message);
+        return;
+      }
+      if (
+        e.name === 'NotFoundError' ||
+        e.name === 'InvalidStateError' ||
+        e.name === 'TypeError' ||
+        /not be found/i.test(e.message || '')
+      ) {
+        await saveWsSources(ws.id, []);
+        updateWsMeta(ws.id, { summary: sourceSummary([]) });
+        setPendingWsId(ws.id);
+        setWsSwitcher(false);
+        setSettingsOpen(false);
+        setOpen(null);
+        setData(null);
+        setStatus(`Files for "${ws.name}" were moved or deleted. Pick them again — your edits are saved.`);
         return;
       }
       setStatus('Could not open the export. ' + e.message);
@@ -431,7 +652,7 @@ export default function App() {
 
   const handleBackup = async () => {
     try {
-      const n = await exportSettings();
+      const n = await exportSettings(wsId);
       setSettingsMsg(`Saved ${n} items to backup file`);
     } catch (e) {
       setSettingsMsg('Backup failed: ' + e.message);
@@ -442,14 +663,14 @@ export default function App() {
     try {
       const list = await pickFiles({ accept: '.json,application/json' });
       if (!list) return;
-      const n = await importSettings(list[0]);
-      setHidden(readList('hiddenChats'));
-      const restoredMerges = readList('merges');
+      const n = await importSettings(list[0], wsId);
+      setHidden(readList(k('hiddenChats')));
+      const restoredMerges = readList(k('merges'));
       setMerges(restoredMerges);
       setRev(r => r + 1);
       if (data) {
         const threads = await readExport(data.folder, restoredMerges);
-        const savedMe = localStorage.getItem('me');
+        const savedMe = localStorage.getItem(k('me'));
         const names = [...new Set(threads.flatMap(t => t.people))];
         setData({ ...data, threads, me: savedMe && names.includes(savedMe) ? savedMe : data.me });
       }
@@ -476,29 +697,54 @@ export default function App() {
     const q = query.trim().toLowerCase();
     if (!q) return visibleThreads;
     return visibleThreads.filter(t => {
-      const name = chatTitle(t, data?.me);
+      const name = chatTitle(t, data?.me, wsId);
       return name.toLowerCase().includes(q) || t.title.toLowerCase().includes(q);
     });
-  }, [visibleThreads, data, query, rev]);
+  }, [visibleThreads, data, wsId, query, rev]);
 
   const msgHits = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (q.length < 2) return [];
-    const out = [];
+    if (!searchDate && q.length < 2) return [];
+    let dayStart = 0;
+    let dayEnd = Infinity;
+    if (searchDate) {
+      const d = new Date(searchDate + 'T00:00:00');
+      dayStart = d.getTime();
+      if (!Number.isFinite(dayStart)) return [];
+      d.setDate(d.getDate() + 1);
+      dayEnd = d.getTime();
+    }
+    const matches = [];
     for (const thread of visibleThreads) {
       const msgs = thread.messages;
-      for (let i = msgs.length - 1; i >= 0 && out.length < 100; i--) {
-        if (!msgs[i].isSystem && msgs[i].text.toLowerCase().includes(q)) out.push({ thread, msg: msgs[i], index: i });
+      for (let i = 0; i < msgs.length; i++) {
+        const m = msgs[i];
+        if (m.isSystem) continue;
+        if (searchDate && (m.at < dayStart || m.at >= dayEnd)) continue;
+        if (q && !m.text.toLowerCase().includes(q)) continue;
+        if (!searchDate && !m.text) continue;
+        if (
+          searchDate &&
+          !q &&
+          !m.text &&
+          !m.photos.length &&
+          !m.videos.length &&
+          !m.audio.length &&
+          !(m.gifs && m.gifs.length) &&
+          !m.sticker &&
+          typeof m.callDuration !== 'number' &&
+          !m.link
+        ) continue;
+        matches.push({ thread, msg: m, index: i });
       }
-      if (out.length >= 100) break;
     }
-    return out.sort((a, b) => b.msg.at - a.msg.at);
-  }, [visibleThreads, query]);
+    matches.sort((a, b) => (searchSort === 'old' ? a.msg.at - b.msg.at : b.msg.at - a.msg.at));
+    return matches.slice(0, 120);
+  }, [visibleThreads, query, searchDate, searchSort]);
 
   const peopleStats = useMemo(() => {
-    if (!data) return [];
     const counts = new Map();
-    for (const t of data.threads) {
+    for (const t of visibleThreads) {
       for (const p of new Set(t.people)) {
         counts.set(p, (counts.get(p) || 0) + 1);
       }
@@ -506,7 +752,7 @@ export default function App() {
     return [...counts.entries()]
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  }, [data]);
+  }, [visibleThreads]);
   const topPerson = peopleStats[0]?.name || '';
 
   let screen;
@@ -543,11 +789,12 @@ export default function App() {
     );
   } else if (!data) {
     screen = (
-      <View
-        style={[
-          s.center,
-          { backgroundImage: 'radial-gradient(circle at 50% 24%, rgba(131,58,180,0.20), transparent 46%), radial-gradient(circle at 80% 80%, rgba(55,151,240,0.12), transparent 42%)' },
-        ]}
+      <ScrollView
+        style={{
+          flex: 1,
+          backgroundImage: 'radial-gradient(circle at 50% 24%, rgba(131,58,180,0.20), transparent 46%), radial-gradient(circle at 80% 80%, rgba(55,151,240,0.12), transparent 42%)',
+        }}
+        contentContainerStyle={s.center}
       >
         <Image source={require('./assets/icon.png')} style={s.logoRing} />
         <Text style={s.hero}>Reread</Text>
@@ -561,20 +808,55 @@ export default function App() {
             <Icon name="zip" size={18} color="#f3f5f7" />
             <Text style={s.secondaryBtnText}>Import ZIP file(s)</Text>
           </Pressable>
-          {previous && (
-            <View style={{ flexDirection: 'row', gap: 8, width: '100%', maxWidth: 320 }}>
-              <Pressable style={[s.secondaryBtn, { flex: 1, maxWidth: 'none' }]} onPress={reopen}>
-                <Icon name={previous.kind === 'zips' ? 'zip' : 'folder'} size={17} color="#f3f5f7" />
-                <Text style={[s.secondaryBtnText, { flexShrink: 1 }]} numberOfLines={1}>Reopen {previous.name}</Text>
-              </Pressable>
-              <Pressable style={[s.secondaryBtn, { width: 46, paddingHorizontal: 0, maxWidth: 46 }]} onPress={clearSaved}>
-                <Icon name="close" size={17} color="#8f98a6" />
-              </Pressable>
-            </View>
-          )}
         </View>
+        {pendingWsId && (
+          <Pressable onPress={() => { setPendingWsId(''); setStatus(''); }}>
+            <Text style={[s.wsSub, { color: '#0095f6' }]}>Cancel re-selecting files</Text>
+          </Pressable>
+        )}
         {!!status && (
           <Text style={[s.statusText, /^(Reading|Opening)/.test(status) && { color: '#a1a8b3' }]}>{status}</Text>
+        )}
+        {wsList.length > 0 && (
+          <View style={s.wsSection}>
+            <Text style={s.wsHeading}>Saved accounts</Text>
+            {wsList.map(ws => (
+              <View key={ws.id} style={s.wsCard}>
+                {editingWsId === ws.id ? (
+                  <>
+                    <TextInput
+                      autoFocus
+                      style={s.wsInput}
+                      value={editingName}
+                      onChangeText={setEditingName}
+                      onSubmitEditing={commitRename}
+                      placeholder="Account name"
+                      placeholderTextColor="#7c8594"
+                    />
+                    <Pressable style={s.wsIconBtn} onPress={commitRename}>
+                      <Icon name="check" size={17} color="#0095f6" strokeWidth={2.4} />
+                    </Pressable>
+                  </>
+                ) : (
+                  <>
+                    <Pressable style={s.wsCardMain} onPress={() => openWorkspace(ws)}>
+                      <Avatar name={ws.name} size={34} />
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={s.wsName} numberOfLines={1}>{ws.name}</Text>
+                        <Text style={s.wsSub} numberOfLines={1}>{ws.summary || 'Tap to open'}</Text>
+                      </View>
+                    </Pressable>
+                    <Pressable style={s.wsIconBtn} onPress={() => startRename(ws)}>
+                      <Icon name="edit" size={15} color="#8f98a6" />
+                    </Pressable>
+                    <Pressable style={s.wsIconBtn} onPress={() => removeWorkspace(ws.id)}>
+                      <Icon name="close" size={16} color="#8f98a6" />
+                    </Pressable>
+                  </>
+                )}
+              </View>
+            ))}
+          </View>
         )}
         <View style={s.stepsCard}>
           {[
@@ -589,25 +871,26 @@ export default function App() {
           ))}
         </View>
         <Text style={s.caption}>100% private · Reads straight from your device</Text>
-      </View>
+      </ScrollView>
     );
   } else if (open) {
     screen = (
       <Chat
-        key={`${open.thread.id}:${open.thread.messages.length}:${open.jump}:${rev}`}
+        key={`${wsId}:${open.thread.id}:${open.thread.messages.length}:${open.jump}:${rev}`}
         thread={open.thread}
         folder={data.folder}
         me={data.me}
+        wsId={wsId}
         initialJump={open.jump}
         initialQuery={open.query || ''}
         allThreads={visibleThreads}
         onMerge={sourceId => mergeChats(open.thread.id, sourceId)}
         onHide={() => hideChat(open.thread.id)}
-        back={() => setOpen(null)}
+        back={() => { setOpen(null); setRev(r => r + 1); }}
       />
     );
   } else {
-    const isSearching = query.trim().length > 0;
+    const isSearching = query.trim().length > 0 || !!searchDate;
     screen = (
       <View style={{ flex: 1, backgroundColor: '#0c1014' }}>
         {selecting ? (
@@ -650,6 +933,19 @@ export default function App() {
             </View>
           </View>
         )}
+        {!!status && (() => {
+          const busy = /^(Reading|Opening|Adding)/.test(status);
+          return (
+            <View style={[s.inboxStatus, !busy && s.inboxStatusErr]}>
+              <Text style={[s.inboxStatusText, !busy && { color: '#ff8a8a' }]}>{status}</Text>
+              {!busy && (
+                <Pressable onPress={() => setStatus('')}>
+                  <Icon name="close" size={14} color="#ff8a8a" />
+                </Pressable>
+              )}
+            </View>
+          );
+        })()}
         <View style={s.searchWrap}>
           <Icon name="search" size={16} color="#7c8594" />
           <TextInput
@@ -664,26 +960,67 @@ export default function App() {
               <Icon name="close" size={16} color="#7c8594" />
             </Pressable>
           )}
+          <View style={s.searchDateIcon}>
+            <Icon name="calendar" size={16} color={searchDate ? '#0095f6' : '#7c8594'} />
+            {h('input', {
+              type: 'date',
+              value: searchDate,
+              onChange: e => setSearchDate(e.target.value || ''),
+              style: {
+                position: 'absolute',
+                inset: 0,
+                opacity: 0,
+                width: '100%',
+                height: '100%',
+                cursor: 'pointer',
+                colorScheme: 'dark',
+              },
+            })}
+          </View>
         </View>
+        {isSearching && (
+          <View style={s.searchFilterRow}>
+            <Pressable
+              style={[s.filterPill, searchSort === 'old' && s.filterPillOn]}
+              onPress={() => setSearchSort(v => (v === 'new' ? 'old' : 'new'))}
+            >
+              <View style={searchSort === 'old' ? { transform: [{ rotate: '180deg' }] } : null}>
+                <Icon name="down" size={13} color={searchSort === 'old' ? '#0095f6' : '#d7dce4'} />
+              </View>
+              <Text style={[s.filterPillText, searchSort === 'old' && { color: '#0095f6' }]}>
+                {searchSort === 'new' ? 'Newest first' : 'Oldest first'}
+              </Text>
+            </Pressable>
+            {!!searchDate && (
+              <Pressable style={[s.filterPill, s.filterPillOn]} onPress={() => setSearchDate('')}>
+                <Icon name="calendar" size={13} color="#0095f6" />
+                <Text style={[s.filterPillText, { color: '#0095f6' }]}>
+                  {fullDay(new Date(searchDate + 'T00:00:00').getTime())}
+                </Text>
+                <Icon name="close" size={13} color="#0095f6" />
+              </Pressable>
+            )}
+          </View>
+        )}
         <FlatList
-          key={rev}
-          data={filtered}
+          key={`${wsId}:${rev}`}
+          data={searchDate ? [] : filtered}
           keyExtractor={t => t.id}
           ListHeaderComponent={(
             <View>
               {!isSearching && visibleThreads.length > 0 && (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.notesRow}>
                   {visibleThreads.slice(0, 12).map(t => (
-                    <NoteBubble key={t.id} thread={t} me={data.me} onPress={() => setOpen({ thread: t, jump: -1 })} />
+                    <NoteBubble key={t.id} thread={t} me={data.me} wsId={wsId} onPress={() => setOpen({ thread: t, jump: -1 })} />
                   ))}
                 </ScrollView>
               )}
-              {(filtered.length > 0 || !isSearching) && (
+              {(!searchDate && (filtered.length > 0 || !isSearching)) ? (
                 <View style={s.sectionRow}>
                   <Text style={s.sectionTitle}>{isSearching ? 'Chats' : 'Messages'}</Text>
                   <Text style={s.sectionMeta}>{filtered.length} {filtered.length === 1 ? 'chat' : 'chats'}</Text>
                 </View>
-              )}
+              ) : null}
             </View>
           )}
           ListEmptyComponent={!isSearching || !msgHits.length ? (
@@ -696,6 +1033,7 @@ export default function App() {
             <ThreadRow
               thread={item}
               me={data.me}
+              wsId={wsId}
               selecting={selecting}
               selected={selectedIds.has(item.id)}
               onPress={() => (selecting ? toggleSelect(item.id) : setOpen({ thread: item, jump: -1 }))}
@@ -706,13 +1044,14 @@ export default function App() {
             <View>
               <View style={s.sectionRow}>
                 <Text style={s.sectionTitle}>Messages</Text>
-                <Text style={s.sectionMeta}>{msgHits.length >= 100 ? '100+' : msgHits.length} found</Text>
+                <Text style={s.sectionMeta}>{msgHits.length >= 120 ? '120+' : msgHits.length} found</Text>
               </View>
               {msgHits.map(hit => (
                 <MessageHitRow
                   key={`${hit.thread.id}:${hit.index}`}
                   hit={hit}
                   me={data.me}
+                  wsId={wsId}
                   query={query}
                   onPress={() => setOpen({ thread: hit.thread, jump: hit.index, query })}
                 />
@@ -732,7 +1071,7 @@ export default function App() {
               <ScrollView style={{ maxHeight: 300 }}>
                 {peopleStats.map(({ name, count }) => {
                   const active = name === data.me;
-                  const total = data.threads.length;
+                  const total = visibleThreads.length;
                   const sub = name === topPerson && total > 1
                     ? `In ${count} of ${total} chats · Likely you`
                     : `In ${count} of ${total} ${total === 1 ? 'chat' : 'chats'}`;
@@ -741,7 +1080,7 @@ export default function App() {
                       key={name}
                       style={[s.accountRow, active && s.accountRowOn]}
                       onPress={() => {
-                        localStorage.setItem('me', name);
+                        localStorage.setItem(k('me'), name);
                         setData({ ...data, me: name });
                         setPicker(false);
                       }}
@@ -766,6 +1105,13 @@ export default function App() {
             <Pressable style={s.sheet} onPress={e => e?.stopPropagation?.()}>
               <View style={s.sheetHandle} />
               <Text style={s.sheetTitle}>Settings</Text>
+              <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setWsSwitcher(true); }}>
+                <View style={s.settingsIcon}><Icon name="person" size={18} color="#0095f6" /></View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.settingsTitle}>Switch or rename account</Text>
+                  <Text style={s.settingsSub}>Active: {activeWs?.name || 'Saved Account'}</Text>
+                </View>
+              </Pressable>
               <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setPinSetup(true); }}>
                 <View style={s.settingsIcon}><Icon name="lock" size={18} color="#f3f5f7" /></View>
                 <View style={{ flex: 1 }}>
@@ -823,7 +1169,7 @@ export default function App() {
                   </View>
                 </Pressable>
               )}
-              <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setOpen(null); setData(null); setQuery(''); }}>
+              <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setOpen(null); setData(null); setQuery(''); setSearchDate(''); setSelectedIds(new Set()); setPendingWsId(''); setStatus(''); }}>
                 <View style={s.settingsIcon}><Icon name="close" size={18} color="#ff6b6b" /></View>
                 <View style={{ flex: 1 }}>
                   <Text style={[s.settingsTitle, { color: '#ff6b6b' }]}>Close current chats</Text>
@@ -845,6 +1191,81 @@ export default function App() {
                 </View>
               </Pressable>
               {!!settingsMsg && <Text style={s.settingsNote}>{settingsMsg}</Text>}
+            </Pressable>
+          </Pressable>
+        )}
+        {wsSwitcher && (
+          <Pressable style={s.pickerBackdrop} onPress={() => { setWsSwitcher(false); setEditingWsId(''); }}>
+            <Pressable style={s.sheet} onPress={e => e?.stopPropagation?.()}>
+              <View style={s.sheetHandle} />
+              <Text style={s.sheetTitle}>Saved accounts</Text>
+              <Text style={[s.settingsSub, { textAlign: 'center', marginTop: -8 }]}>
+                Each account keeps its own edits locally
+              </Text>
+              <ScrollView style={{ maxHeight: 300 }}>
+                {wsList.map(ws => {
+                  const active = ws.id === wsId;
+                  return (
+                    <View key={ws.id} style={[s.accountRow, active && s.accountRowOn, { gap: 8 }]}>
+                      {editingWsId === ws.id ? (
+                        <>
+                          <TextInput
+                            autoFocus
+                            style={s.wsInput}
+                            value={editingName}
+                            onChangeText={setEditingName}
+                            onSubmitEditing={commitRename}
+                            placeholder="Account name"
+                            placeholderTextColor="#7c8594"
+                          />
+                          <Pressable style={s.wsIconBtn} onPress={commitRename}>
+                            <Icon name="check" size={17} color="#0095f6" strokeWidth={2.4} />
+                          </Pressable>
+                        </>
+                      ) : (
+                        <>
+                          <Pressable
+                            style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 }}
+                            onPress={() => (active ? setWsSwitcher(false) : openWorkspace(ws))}
+                          >
+                            <Avatar name={ws.name} size={36} />
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text style={s.accountName} numberOfLines={1}>{ws.name}</Text>
+                              <Text style={s.settingsSub} numberOfLines={1}>{ws.summary || 'Tap to open'}</Text>
+                            </View>
+                          </Pressable>
+                          <Pressable style={s.wsIconBtn} onPress={() => startRename(ws)}>
+                            <Icon name="edit" size={15} color="#8f98a6" />
+                          </Pressable>
+                          {!active && (
+                            <Pressable style={s.wsIconBtn} onPress={() => removeWorkspace(ws.id)}>
+                              <Icon name="close" size={16} color="#8f98a6" />
+                            </Pressable>
+                          )}
+                          {active && <Icon name="check" size={18} color="#0095f6" strokeWidth={2.5} />}
+                        </>
+                      )}
+                    </View>
+                  );
+                })}
+              </ScrollView>
+              <Pressable
+                style={[s.settingsRow, { backgroundColor: '#232a34', justifyContent: 'center' }]}
+                onPress={() => {
+                  setWsSwitcher(false);
+                  setEditingWsId('');
+                  setOpen(null);
+                  setData(null);
+                  setQuery('');
+                  setSearchDate('');
+                  setSelectedIds(new Set());
+                  setPendingWsId('');
+                  setStatus('');
+                }}
+              >
+                <Icon name="plus" size={17} color="#f3f5f7" />
+                <Text style={[s.settingsTitle, { fontWeight: '600' }]}>Add another account</Text>
+              </Pressable>
             </Pressable>
           </Pressable>
         )}

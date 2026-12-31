@@ -1,7 +1,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Image, Linking, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
-import { load, save } from './files';
-import { chatTitle, exportThreadJson } from './parse';
+import { load, save, wsKey } from './files';
+import { chatTitle, exportThreadJson, giphyInfo } from './parse';
 import useBack from './useBack';
 import s from './styles';
 import Icon from './Icon';
@@ -174,9 +174,112 @@ function LoveHearts() {
   );
 }
 
-function Shared({ link, owner, reactions, ringColor, mine, compact, onMenu }) {
+let activeAudio = null;
+
+async function copyToClipboard(text) {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { }
+  try {
+    const el = document.createElement('textarea');
+    el.value = text;
+    el.setAttribute('readonly', '');
+    el.style.position = 'fixed';
+    el.style.top = '-9999px';
+    el.style.opacity = '0';
+    document.body.appendChild(el);
+    el.select();
+    const ok = document.execCommand('copy');
+    el.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function GifCard({ info, link, compact, onOpen, onMenu }) {
+  const [src, setSrc] = useState(info.url);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setSrc(info.url);
+    setFailed(false);
+  }, [info.url]);
+  if (failed) {
+    return (
+      <Pressable style={s.linkCard} onPress={() => Linking.openURL(link || info.url)}>
+        <View style={s.linkIconBox}><Icon name="link" size={16} color="#ffffff" /></View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={s.linkHost} numberOfLines={1}>{hostOf(link || info.url)}</Text>
+          <Text style={s.linkUrl} numberOfLines={1}>{link || info.url}</Text>
+        </View>
+      </Pressable>
+    );
+  }
+  const onError = () => {
+    if (info.fallback && src !== info.fallback) setSrc(info.fallback);
+    else setFailed(true);
+  };
+  if (info.mp4) {
+    return (
+      <Pressable
+        style={{ cursor: 'pointer', borderRadius: info.isSticker ? 0 : 18, overflow: 'hidden' }}
+        onPress={onOpen}
+        onLongPress={onMenu}
+      >
+        {h('video', {
+          src,
+          autoPlay: true,
+          loop: true,
+          muted: true,
+          playsInline: true,
+          onError,
+          style: {
+            maxWidth: compact ? '100%' : (info.isSticker ? 170 : 230),
+            maxHeight: info.isSticker ? 170 : 280,
+            width: compact ? '100%' : 'auto',
+            height: 'auto',
+            display: 'block',
+            borderRadius: info.isSticker ? 0 : 18,
+          },
+        })}
+      </Pressable>
+    );
+  }
+  return (
+    <Pressable style={{ cursor: 'pointer' }} onPress={onOpen} onLongPress={onMenu}>
+      {h('img', {
+        src,
+        alt: info.isSticker ? 'Sticker' : 'GIF',
+        loading: 'lazy',
+        onError,
+        style: {
+          maxWidth: compact ? '100%' : (info.isSticker ? 170 : 230),
+          maxHeight: info.isSticker ? 170 : 280,
+          width: compact ? '100%' : 'auto',
+          height: 'auto',
+          objectFit: info.isSticker ? 'contain' : 'cover',
+          display: 'block',
+          borderRadius: info.isSticker ? 0 : 18,
+          background: info.isSticker ? 'transparent' : '#1a2028',
+        },
+      })}
+    </Pressable>
+  );
+}
+
+function Shared({ link, owner, reactions, ringColor, mine, compact, onOpen, onMenu }) {
   const [show, setShow] = useState(false);
   const [copied, setCopied] = useState(false);
+  const copyTimer = useRef(null);
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
+  const gif = giphyInfo(link);
+  if (gif) {
+    return <GifCard info={gif} link={link} compact={compact} onOpen={onOpen || (() => Linking.openURL(link))} onMenu={onMenu} />;
+  }
   const code = link.match(IG_MEDIA);
   if (!code) {
     return (
@@ -191,10 +294,12 @@ function Shared({ link, owner, reactions, ringColor, mine, compact, onMenu }) {
   }
   const kind = code[1] === 'reel' ? 'Reel' : code[1] === 'tv' ? 'IGTV' : 'Post';
   const [a, b] = gradFor(owner || code[2]);
-  const copy = () => {
-    navigator.clipboard?.writeText(link).catch(() => { });
+  const copy = async () => {
+    const ok = await copyToClipboard(link);
+    if (!ok) return;
     setCopied(true);
-    setTimeout(() => setCopied(false), 1400);
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopied(false), 1400);
   };
   const card = (
     <View style={s.reelOuter}>
@@ -267,11 +372,23 @@ function VoiceNote({ url }) {
   const [playing, setPlaying] = useState(false);
   const [cur, setCur] = useState(0);
   const [dur, setDur] = useState(0);
+  useEffect(() => () => {
+    if (activeAudio && activeAudio === audioRef.current) activeAudio = null;
+  }, []);
+  const syncDur = e => {
+    const d = e.target.duration;
+    if (Number.isFinite(d) && d > 0) setDur(d);
+  };
   const toggle = () => {
     const el = audioRef.current;
     if (!el) return;
-    if (el.paused) el.play().catch(() => { });
-    else el.pause();
+    if (el.paused) {
+      if (activeAudio && activeAudio !== el) activeAudio.pause();
+      activeAudio = el;
+      el.play().catch(() => { });
+    } else {
+      el.pause();
+    }
   };
   const seek = idx => {
     const el = audioRef.current;
@@ -285,11 +402,19 @@ function VoiceNote({ url }) {
         ref: audioRef,
         src: url,
         preload: 'metadata',
-        onLoadedMetadata: e => setDur(e.target.duration || 0),
+        onLoadedMetadata: syncDur,
+        onDurationChange: syncDur,
         onTimeUpdate: e => setCur(e.target.currentTime || 0),
         onPlay: () => setPlaying(true),
-        onPause: () => setPlaying(false),
-        onEnded: () => { setPlaying(false); setCur(0); },
+        onPause: () => {
+          setPlaying(false);
+          if (activeAudio === audioRef.current) activeAudio = null;
+        },
+        onEnded: () => {
+          setPlaying(false);
+          setCur(0);
+          if (activeAudio === audioRef.current) activeAudio = null;
+        },
         style: { display: 'none' },
       })}
       <Pressable style={s.voiceBtn} onPress={toggle}>
@@ -310,20 +435,21 @@ function VoiceNote({ url }) {
   );
 }
 
-function Media({ folder, uri, kind, onOpen, onMenu, style, fit, tile, fullscreen }) {
+function Media({ folder, uri, kind, onOpen, onMenu, style, fit, tile, fullscreen, sticker, silentMissing }) {
   const [url, setUrl] = useState(undefined);
   useEffect(() => {
     let made, gone = false;
     setUrl(undefined);
     folder?.url(uri)
       .then(u => {
-        if (gone) { if (u) URL.revokeObjectURL(u); }
+        if (gone) { if (u && u.startsWith('blob:')) URL.revokeObjectURL(u); }
         else { made = u; setUrl(u); }
       })
       .catch(() => { if (!gone) setUrl(null); });
-    return () => { gone = true; if (made) URL.revokeObjectURL(made); };
+    return () => { gone = true; if (made && made.startsWith('blob:')) URL.revokeObjectURL(made); };
   }, [folder, uri]);
   if (url === null) {
+    if (silentMissing) return null;
     if (tile) {
       return (
         <View style={[s.fillTile, { alignItems: 'center', justifyContent: 'center', backgroundColor: '#161618' }]}>
@@ -339,10 +465,54 @@ function Media({ folder, uri, kind, onOpen, onMenu, style, fit, tile, fullscreen
     );
   }
   if (url === undefined) {
-    if (kind === 'audio') return null;
+    if (kind === 'audio' || silentMissing) return null;
     return <View style={tile ? s.fillTile : (style || s.photo)} />;
   }
   if (kind === 'audio') return <VoiceNote url={url} />;
+  if (kind === 'gif') {
+    if (tile) {
+      return (
+        <Pressable style={{ width: '100%', height: '100%', cursor: 'pointer' }} onPress={onOpen}>
+          {h('img', {
+            src: url,
+            alt: 'GIF',
+            loading: 'lazy',
+            style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' },
+          })}
+        </Pressable>
+      );
+    }
+    if (fullscreen) {
+      return (
+        <Pressable style={s.wall} onPress={onOpen}>
+          {h('img', {
+            src: url,
+            alt: sticker ? 'Sticker' : 'GIF',
+            style: { width: '100%', height: '100%', objectFit: 'contain', display: 'block' },
+          })}
+        </Pressable>
+      );
+    }
+    return (
+      <Pressable style={{ cursor: 'pointer' }} onPress={onOpen} onLongPress={onMenu}>
+        {h('img', {
+          src: url,
+          alt: sticker ? 'Sticker' : 'GIF',
+          loading: 'lazy',
+          style: {
+            maxWidth: sticker ? 170 : 230,
+            maxHeight: sticker ? 170 : 280,
+            width: 'auto',
+            height: 'auto',
+            objectFit: sticker ? 'contain' : 'cover',
+            display: 'block',
+            borderRadius: sticker ? 0 : 18,
+            background: sticker ? 'transparent' : '#1a2028',
+          },
+        })}
+      </Pressable>
+    );
+  }
   if (kind === 'video') {
     if (tile) {
       return (
@@ -410,9 +580,14 @@ function msgSnippet(m) {
   if (m.videos.length) return 'Video';
   if (m.audio.length) return 'Voice message';
   if (m.gifs?.length) return 'GIF';
+  if (m.sticker) return 'Sticker';
   if (typeof m.callDuration === 'number') return m.callDuration > 0 ? `Call · ${formatDuration(m.callDuration)}` : 'Missed call';
-  if (m.link && IG_MEDIA.test(m.link)) return IG_MEDIA.exec(m.link)[1] === 'reel' ? 'Reel' : 'Post';
-  if (m.link) return hostOf(m.link);
+  if (m.link) {
+    const gif = giphyInfo(m.link);
+    if (gif) return gif.isSticker ? 'Sticker' : 'GIF';
+    if (IG_MEDIA.test(m.link)) return IG_MEDIA.exec(m.link)[1] === 'reel' ? 'Reel' : 'Post';
+    return hostOf(m.link);
+  }
   return 'Attachment';
 }
 
@@ -439,7 +614,8 @@ function renderMarked(text, query) {
   );
 }
 
-export default function Chat({ thread, folder, me, back, initialJump = -1, initialQuery = '', allThreads = [], onMerge, onHide }) {
+export default function Chat({ thread, folder, me, wsId = 'default', back, initialJump = -1, initialQuery = '', allThreads = [], onMerge, onHide }) {
+  const k = name => wsKey(name, wsId);
   const all = thread.messages;
   const last = () => ({ from: Math.max(0, all.length - STEP), to: all.length, mark: -1 });
   const [win, setWin] = useState(() => (
@@ -459,23 +635,25 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
   const [dragX, setDragX] = useState(0);
   const [naming, setNaming] = useState(false);
   const [menuIdx, setMenuIdx] = useState(-1);
-  const [revealX, setRevealX] = useState(0);
-  const [revealing, setRevealing] = useState(false);
-  const [saved, setSaved] = useState(() => new Set(readJson('saved:' + thread.id, [])));
-  const [pinned, setPinned] = useState(() => localStorage.getItem('pin:' + thread.id) || '');
+  const [saved, setSaved] = useState(() => new Set(readJson(k('saved:' + thread.id), [])));
+  const [pinned, setPinned] = useState(() => localStorage.getItem(k('pin:' + thread.id)) || '');
   const [copiedIdx, setCopiedIdx] = useState(-1);
-  const [user, setUser] = useState(() => localStorage.getItem('user:' + thread.id) || '');
+  const [user, setUser] = useState(() => localStorage.getItem(k('user:' + thread.id)) || '');
   const [count, setCount] = useState(60);
-  const [theme, setTheme] = useState(() => THEMES[Number(localStorage.getItem('theme:' + thread.id))] || THEMES[0]);
+  const [theme, setTheme] = useState(() => THEMES[Number(localStorage.getItem(k('theme:' + thread.id)))] || THEMES[0]);
   const [full, setFull] = useState(null);
-  const [nick, setNick] = useState(() => localStorage.getItem('nick:' + thread.id) || '');
-  const [avatar, pickAvatar] = useSaved('avatar:' + thread.id);
-  const [wall, pickWall, clearWall] = useSaved('wall:' + thread.id);
+  const [nick, setNick] = useState(() => localStorage.getItem(k('nick:' + thread.id)) || '');
+  const [avatar, pickAvatar] = useSaved(k('avatar:' + thread.id));
+  const [wall, pickWall, clearWall] = useSaved(k('wall:' + thread.id));
   const scroll = useRef(null);
   const marked = useRef(null);
   const goTo = useRef(initialJump >= 0 ? 'mark' : 'end');
+  const anchorRef = useRef(null);
+  const copyTimer = useRef(null);
   const swipe = useRef(null);
   const chatSwipe = useRef(null);
+
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
 
   useBack(view !== null, () => setView(null));
   useBack(themes, () => setThemes(false));
@@ -484,10 +662,21 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
   useBack(!!full, () => setFull(null));
 
   useLayoutEffect(() => {
-    if (!goTo.current) return;
-    if (goTo.current === 'end') scroll.current?.scrollToEnd({ animated: false });
-    else marked.current?.scrollIntoView({ block: 'center' });
-    goTo.current = null;
+    if (goTo.current) {
+      if (goTo.current === 'end') scroll.current?.scrollToEnd({ animated: false });
+      else marked.current?.scrollIntoView({ block: 'center' });
+      goTo.current = null;
+      anchorRef.current = null;
+      return;
+    }
+    if (anchorRef.current) {
+      const node = scroll.current?.getScrollableNode?.();
+      if (node) {
+        const delta = node.scrollHeight - anchorRef.current.height;
+        node.scrollTop = Math.max(1, anchorRef.current.top + delta);
+      }
+      anchorRef.current = null;
+    }
   }, [win]);
 
   useEffect(() => {
@@ -517,14 +706,18 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
   const media = useMemo(() => {
     const newest = all.map((m, i) => ({ m, i })).reverse();
     return {
-      media: newest.flatMap(x => [
-        ...x.m.photos.map(u => ({ u, kind: 'photo' })),
-        ...(x.m.gifs || []).map(u => ({ u, kind: 'photo' })),
-        ...x.m.videos.map(u => ({ u, kind: 'video' })),
-      ]),
+      media: newest.flatMap(x => {
+        const gifLink = giphyInfo(x.m.link);
+        return [
+          ...x.m.photos.map(u => ({ u, kind: 'photo' })),
+          ...(x.m.gifs || []).map(u => ({ u, kind: 'gif' })),
+          ...(gifLink ? [{ u: gifLink.url, kind: gifLink.mp4 ? 'video' : 'gif' }] : []),
+          ...x.m.videos.map(u => ({ u, kind: 'video' })),
+        ];
+      }),
       play: newest.filter(x => IG_MEDIA.test(x.m.link)),
       mic: newest.flatMap(x => x.m.audio.map(u => ({ m: x.m, i: x.i, u }))),
-      link: newest.filter(x => x.m.link && !IG_MEDIA.test(x.m.link)),
+      link: newest.filter(x => x.m.link && !IG_MEDIA.test(x.m.link) && !giphyInfo(x.m.link)),
       star: newest.filter(x => saved.has(msgKey(x.m, x.i))),
     };
   }, [all, saved]);
@@ -540,6 +733,7 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
     setCount(60);
   };
   const onTabTouchStart = e => {
+    if (e.target?.closest?.('audio,video,iframe')) return;
     const t = e.touches?.[0];
     if (!t) return;
     swipe.current = { x: t.clientX, y: t.clientY, lock: null };
@@ -582,7 +776,7 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
-      localStorage.setItem('saved:' + thread.id, JSON.stringify([...next]));
+      localStorage.setItem(k('saved:' + thread.id), JSON.stringify([...next]));
       return next;
     });
   };
@@ -590,8 +784,8 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
     const key = msgKey(m, i);
     setPinned(prev => {
       const next = prev === key ? '' : key;
-      if (next) localStorage.setItem('pin:' + thread.id, next);
-      else localStorage.removeItem('pin:' + thread.id);
+      if (next) localStorage.setItem(k('pin:' + thread.id), next);
+      else localStorage.removeItem(k('pin:' + thread.id));
       return next;
     });
   };
@@ -613,16 +807,17 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
   const saveUser = v => {
     const u = v.replace(/[^\w.]/g, '');
     setUser(u);
-    localStorage.setItem('user:' + thread.id, u);
+    if (u) localStorage.setItem(k('user:' + thread.id), u);
+    else localStorage.removeItem(k('user:' + thread.id));
   };
   const rename = v => {
     setNick(v);
-    if (v) localStorage.setItem('nick:' + thread.id, v);
-    else localStorage.removeItem('nick:' + thread.id);
+    if (v) localStorage.setItem(k('nick:' + thread.id), v);
+    else localStorage.removeItem(k('nick:' + thread.id));
   };
-  const choose = k => {
-    setTheme(THEMES[k]);
-    localStorage.setItem('theme:' + thread.id, String(k));
+  const choose = idx => {
+    setTheme(THEMES[idx]);
+    localStorage.setItem(k('theme:' + thread.id), String(idx));
     clearWall();
   };
   const openThemes = () => {
@@ -633,14 +828,23 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
   const onScroll = ({ nativeEvent: e }) => {
     const top = e.contentOffset.y;
     const bottom = e.contentSize.height - top - e.layoutMeasurement.height;
-    if (top < 600 && win.from > 0) {
-      const node = scroll.current?.getScrollableNode?.();
-      if (node && node.scrollTop < 1) node.scrollTop = 1;
-      const from = Math.max(0, win.from - STEP);
-      setWin(w => ({ ...w, from, to: Math.min(w.to, from + MAX) }));
-    } else if (bottom < 600 && win.to < all.length) {
-      const to = Math.min(all.length, win.to + STEP);
-      setWin(w => ({ ...w, to, from: Math.max(w.from, to - MAX) }));
+    const node = scroll.current?.getScrollableNode?.();
+    const snap = node ? { height: node.scrollHeight, top: node.scrollTop } : null;
+    if (top < 600) {
+      setWin(w => {
+        if (w.from <= 0) return w;
+        anchorRef.current = snap;
+        const from = Math.max(0, w.from - STEP);
+        return { ...w, from, to: Math.min(w.to, from + MAX) };
+      });
+    } else if (bottom < 600) {
+      setWin(w => {
+        if (w.to >= all.length) return w;
+        const to = Math.min(all.length, w.to + STEP);
+        const from = Math.max(w.from, to - MAX);
+        if (from !== w.from) anchorRef.current = snap;
+        return { ...w, to, from };
+      });
     }
   };
 
@@ -651,12 +855,23 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
       setNaming(true);
     }
   };
-  const copyText = (text, i) => {
-    navigator.clipboard?.writeText(text).catch(() => { });
+  const copyText = async (text, i) => {
+    const ok = await copyToClipboard(text);
+    if (!ok) return;
     setCopiedIdx(i);
-    setTimeout(() => setCopiedIdx(c => (c === i ? -1 : c)), 1400);
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopiedIdx(c => (c === i ? -1 : c)), 1400);
+  };
+  const setSwipeVars = (x, active) => {
+    const node = scroll.current?.getScrollableNode?.();
+    if (!node) return;
+    node.style.setProperty('--rx', `${x}px`);
+    node.style.setProperty('--ro', String(Math.min(1, Math.abs(x) / 42)));
+    node.style.setProperty('--rt', active ? 'none' : 'opacity 200ms ease-out');
+    node.style.setProperty('--rxt', active ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)');
   };
   const onChatTouchStart = e => {
+    if (e.target?.closest?.('audio,video,iframe')) return;
     const t = e.touches?.[0];
     if (!t) return;
     chatSwipe.current = { x: t.clientX, y: t.clientY, lock: null };
@@ -669,20 +884,17 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
     const dy = t.clientY - s0.y;
     if (!s0.lock && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
       s0.lock = Math.abs(dx) > Math.abs(dy) * 1.25 && dx < 0 ? 'x' : 'y';
-      if (s0.lock === 'x') setRevealing(true);
     }
     if (s0.lock === 'x') {
       const clamped = Math.max(-64, Math.min(0, dx * 0.72));
-      setRevealX(clamped);
+      setSwipeVars(clamped, true);
     }
   };
   const onChatTouchEnd = () => {
     chatSwipe.current = null;
-    setRevealing(false);
-    setRevealX(0);
+    setSwipeVars(0, false);
   };
-  const revealOpacity = Math.min(1, Math.abs(revealX) / 42);
-  const displayName = nick || chatTitle(thread, me);
+  const displayName = nick || chatTitle(thread, me, wsId);
 
   const action = (icon, label, onPress) => (
     <Pressable style={s.actionBtn} onPress={onPress}>
@@ -791,9 +1003,16 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
             );
           }
           const gifs = m.gifs || [];
+          const gifLink = m.link ? giphyInfo(m.link) : null;
           const hasCall = typeof m.callDuration === 'number';
-          const onlyMedia = !m.text && !m.link && !hasCall && m.audio.length === 0 && (m.photos.length > 0 || gifs.length > 0 || m.videos.length > 0);
-          const hasReel = !!m.link && IG_MEDIA.test(m.link) && m.photos.length === 0 && gifs.length === 0 && m.videos.length === 0 && m.audio.length === 0;
+          const onlyMedia = !m.text && !hasCall && m.audio.length === 0 && (
+            m.photos.length > 0 ||
+            gifs.length > 0 ||
+            !!m.sticker ||
+            m.videos.length > 0 ||
+            !!gifLink
+          ) && (!m.link || !!gifLink);
+          const hasReel = !!m.link && IG_MEDIA.test(m.link) && m.photos.length === 0 && gifs.length === 0 && !m.sticker && m.videos.length === 0 && m.audio.length === 0;
           const radii = [
             prevSame && (mine ? { borderTopRightRadius: 5 } : { borderTopLeftRadius: 5 }),
             nextSame && (mine ? { borderBottomRightRadius: 5 } : { borderBottomLeftRadius: 5 }),
@@ -803,6 +1022,11 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
           const isPinned = pinned === key;
           const isFlashed = flashIdx === i;
           const openMenu = () => setMenuIdx(i);
+          const openTextMenu = () => {
+            const sel = typeof window !== 'undefined' ? window.getSelection?.()?.toString() : '';
+            if (sel && sel.trim().length > 0) return;
+            setMenuIdx(i);
+          };
           const senderName = m.from || displayName;
           return (
             <View key={i} ref={i === win.mark ? marked : null} style={isFlashed && s.jumpFlash}>
@@ -816,29 +1040,17 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
                 <Text style={s.senderLabel}>{senderName}</Text>
               )}
               <View style={[s.line, mine && s.right, { marginTop: showDay ? 0 : prevSame ? 2 : isGroup && !mine ? 6 : 10 }]}>
-                <Text
-                  pointerEvents="none"
-                  style={[
-                    s.swipeTime,
-                    {
-                      opacity: revealOpacity,
-                      transition: revealing ? 'none' : 'opacity 200ms ease-out',
-                    },
-                  ]}
-                >
+                <Text pointerEvents="none" dataSet={{ swipeTime: '1' }} style={s.swipeTime}>
                   {timeLabel(m.at)}
                 </Text>
                 <View
-                  style={[
-                    {
-                      flex: 1,
-                      flexDirection: 'row',
-                      alignItems: 'flex-end',
-                      justifyContent: mine ? 'flex-end' : 'flex-start',
-                      transform: [{ translateX: revealX }],
-                      transition: revealing ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
-                    },
-                  ]}
+                  dataSet={{ swipeRow: '1' }}
+                  style={{
+                    flex: 1,
+                    flexDirection: 'row',
+                    alignItems: 'flex-end',
+                    justifyContent: mine ? 'flex-end' : 'flex-start',
+                  }}
                 >
                 {!mine && (
                   <View style={s.side}>
@@ -864,7 +1076,7 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
                             mine && { backgroundImage: theme.grad },
                           ]}
                         >
-                          <Pressable onPress={openMenu} onLongPress={openMenu} style={{ cursor: 'auto' }}>
+                          <Pressable onPress={openTextMenu} onLongPress={openMenu} style={{ cursor: 'auto' }}>
                             <Text style={[s.text, { userSelect: 'text' }, !mine && { color: '#f3f5f7' }]}>
                               {renderMarked(m.text, win.mark === i ? markQuery : '')}
                             </Text>
@@ -897,16 +1109,29 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
                         </View>
                       )}
                       {gifs.map((u, k) => (
-                        <View key={`${u}-${k}`} style={(m.text || m.link) && { marginBottom: 6 }}>
+                        <View key={`${u}-${k}`} style={(m.text || m.link || m.sticker) && { marginBottom: 6 }}>
                           <Media
                             folder={folder}
                             uri={u}
-                            style={s.photo}
-                            onOpen={() => setFull({ list: gifs.map(g => ({ u: g, kind: 'photo' })), k })}
+                            kind="gif"
+                            onOpen={() => setFull({ list: gifs.map(g => ({ u: g, kind: 'gif' })), k })}
                             onMenu={openMenu}
                           />
                         </View>
                       ))}
+                      {!!m.sticker && (
+                        <View style={(m.text || m.link) && { marginBottom: 6 }}>
+                          <Media
+                            folder={folder}
+                            uri={m.sticker}
+                            kind="gif"
+                            sticker
+                            silentMissing
+                            onOpen={() => setFull({ list: [{ u: m.sticker, kind: 'gif' }], k: 0 })}
+                            onMenu={openMenu}
+                          />
+                        </View>
+                      )}
                       {m.videos.map((u, k) => (
                         <View key={`${u}-${k}`} style={(m.text || m.link) && { marginBottom: 6 }}>
                           <Media folder={folder} uri={u} kind="video" />
@@ -925,7 +1150,7 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
                         </View>
                       )}
                       {!!m.text && (
-                        <Pressable onPress={openMenu} onLongPress={openMenu} style={{ cursor: 'auto' }}>
+                        <Pressable onPress={openTextMenu} onLongPress={openMenu} style={{ cursor: 'auto' }}>
                           <Text style={[s.text, { userSelect: 'text' }, !mine && { color: '#f3f5f7' }]}>
                             {renderMarked(m.text, win.mark === i ? markQuery : '')}
                           </Text>
@@ -933,7 +1158,14 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
                       )}
                       {!!m.link && (
                         <View style={m.text && { marginTop: 8 }}>
-                          <Shared link={m.link} owner={m.shareOwner} mine={mine} compact={IG_MEDIA.test(m.link)} />
+                          <Shared
+                            link={m.link}
+                            owner={m.shareOwner}
+                            mine={mine}
+                            compact={IG_MEDIA.test(m.link)}
+                            onOpen={gifLink ? () => setFull({ list: [{ u: gifLink.url, kind: gifLink.mp4 ? 'video' : 'gif' }], k: 0 }) : undefined}
+                            onMenu={openMenu}
+                          />
                         </View>
                       )}
                     </View>
@@ -1025,7 +1257,7 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
             {menuItem('brush', 'Theme', theme.name + (wall ? ' · Custom wallpaper' : ''), openThemes)}
             {menuItem('tag', 'Nicknames', user ? `@${user}` : 'Set display name or handle', () => setNaming(n => !n))}
             {onMerge && allThreads.length > 1 && menuItem('link', 'Merge with another chat', 'Combine timelines and remove duplicates', () => setMergeOpen(true))}
-            {menuItem('download', 'Export chat JSON', 'Save merged message history locally', () => exportThreadJson(thread, me))}
+            {menuItem('download', 'Export chat JSON', 'Save merged message history locally', () => exportThreadJson(thread, me, wsId))}
             {onHide && (
               <Pressable style={s.menuItem} onPress={onHide}>
                 <Icon name="trash" size={22} color="#ff6b6b" />
@@ -1104,23 +1336,27 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
                         />
                       </View>
                     ))}
-                    {tab === 'mic' && media.mic.slice(0, count / 6).map(({ m, i, u }, idx) => (
-                      <View key={`${u}-${idx}`} style={s.audioCard}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
-                            <Avatar uri={m.from === me ? null : (isGroup ? null : avatar)} name={m.from === me ? me : (m.from || displayName)} size={28} />
-                            <Text style={s.threadName} numberOfLines={1}>{m.from === me ? 'You' : (m.from || displayName)}</Text>
+                    {tab === 'mic' && media.mic.slice(0, count / 6).map(({ m, i, u }, idx) => {
+                      const isMe = inChat && m.from === me;
+                      const who = isMe ? 'You' : (m.from || displayName);
+                      return (
+                        <View key={`${u}-${idx}`} style={s.audioCard}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
+                              <Avatar uri={isMe || isGroup ? null : avatar} name={isMe ? me : (m.from || displayName)} size={28} />
+                              <Text style={s.threadName} numberOfLines={1}>{who}</Text>
+                            </View>
+                            <Text style={s.muted}>{fullDay(m.at)}</Text>
                           </View>
-                          <Text style={s.muted}>{fullDay(m.at)}</Text>
+                          <View style={s.audioPlayerBox}>
+                            <Media folder={folder} uri={u} kind="audio" />
+                          </View>
+                          <Pressable onPress={() => jump(i)} style={{ alignSelf: 'flex-end' }}>
+                            <Text style={s.jumpLink}>Jump to message</Text>
+                          </Pressable>
                         </View>
-                        <View style={s.audioPlayerBox}>
-                          <Media folder={folder} uri={u} kind="audio" />
-                        </View>
-                        <Pressable onPress={() => jump(i)} style={{ alignSelf: 'flex-end' }}>
-                          <Text style={s.jumpLink}>Jump to message</Text>
-                        </Pressable>
-                      </View>
-                    ))}
+                      );
+                    })}
                     {(tab === 'play' || tab === 'link') && media[tab].slice(0, count / 6).map(({ m, i }) => (
                       <View key={i} style={s.listCard}>
                         <Shared link={m.link} owner={m.shareOwner} compact />
@@ -1132,22 +1368,26 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
                         </View>
                       </View>
                     ))}
-                    {tab === 'star' && media.star.map(({ m, i }) => (
-                      <View key={i} style={s.savedCard}>
-                        <Avatar uri={m.from === me ? null : avatar} name={m.from === me ? me : displayName} size={36} />
-                        <Pressable style={{ flex: 1, minWidth: 0, gap: 2 }} onPress={() => jump(i)}>
-                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
-                            <Text style={s.threadName} numberOfLines={1}>{m.from === me ? 'You' : displayName}</Text>
-                            <Text style={s.muted}>{fullDay(m.at)}</Text>
-                          </View>
-                          <Text style={s.threadPreview} numberOfLines={2}>{msgSnippet(m)}</Text>
-                          {pinned === msgKey(m, i) && <Text style={s.savedBadgeText}>Pinned</Text>}
-                        </Pressable>
-                        <Pressable style={s.iconBtn} onPress={() => toggleSave(m, i)}>
-                          <Icon name="star" size={18} color="#ffd60a" fill="#ffd60a" />
-                        </Pressable>
-                      </View>
-                    ))}
+                    {tab === 'star' && media.star.map(({ m, i }) => {
+                      const isMe = inChat && m.from === me;
+                      const who = isMe ? 'You' : (m.from || displayName);
+                      return (
+                        <View key={i} style={s.savedCard}>
+                          <Avatar uri={isMe || isGroup ? null : avatar} name={isMe ? me : (m.from || displayName)} size={36} />
+                          <Pressable style={{ flex: 1, minWidth: 0, gap: 2 }} onPress={() => jump(i)}>
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
+                              <Text style={s.threadName} numberOfLines={1}>{who}</Text>
+                              <Text style={s.muted}>{fullDay(m.at)}</Text>
+                            </View>
+                            <Text style={s.threadPreview} numberOfLines={2}>{msgSnippet(m)}</Text>
+                            {pinned === msgKey(m, i) && <Text style={s.savedBadgeText}>Pinned</Text>}
+                          </Pressable>
+                          <Pressable style={s.iconBtn} onPress={() => toggleSave(m, i)}>
+                            <Icon name="star" size={18} color="#ffd60a" fill="#ffd60a" />
+                          </Pressable>
+                        </View>
+                      );
+                    })}
                   </View>
                   {tab !== 'star' && media[tab].length > (tab === 'media' ? count : count / 6) && (
                     <Pressable style={s.showMoreBtn} onPress={() => setCount(c => c + 60)}>
@@ -1200,8 +1440,11 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
                 colorScheme: 'dark',
               },
               onChange: e => {
-                const t = new Date(e.target.value + 'T00:00').getTime();
-                if (!t || !all.length) return;
+                const val = e.target.value;
+                e.target.value = '';
+                if (!val || !all.length) return;
+                const t = new Date(val + 'T00:00:00').getTime();
+                if (!Number.isFinite(t)) return;
                 const i = all.findIndex(m => m.at >= t);
                 jump(i < 0 ? all.length - 1 : i);
               },
@@ -1224,18 +1467,21 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
                     <Text style={s.muted}>No results for "{query}"</Text>
                   </View>
                 )}
-                {hits.map(i => (
-                  <Pressable key={i} style={s.hitRow} onPress={() => jump(i, query)}>
-                    <Avatar uri={all[i].from === me ? null : (isGroup ? null : avatar)} name={all[i].from === me ? me : (all[i].from || displayName)} size={38} />
-                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
-                        <Text style={s.threadName} numberOfLines={1}>{all[i].from === me ? 'You' : (all[i].from || displayName)}</Text>
-                        <Text style={s.muted}>{fullDay(all[i].at)}</Text>
+                {hits.map(i => {
+                  const isMe = inChat && all[i].from === me;
+                  return (
+                    <Pressable key={i} style={s.hitRow} onPress={() => jump(i, query)}>
+                      <Avatar uri={isMe || isGroup ? null : avatar} name={isMe ? me : (all[i].from || displayName)} size={38} />
+                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
+                          <Text style={s.threadName} numberOfLines={1}>{isMe ? 'You' : (all[i].from || displayName)}</Text>
+                          <Text style={s.muted}>{fullDay(all[i].at)}</Text>
+                        </View>
+                        <HighlightText text={all[i].text} query={query} style={s.threadPreview} />
                       </View>
-                      <HighlightText text={all[i].text} query={query} style={s.threadPreview} />
-                    </View>
-                  </Pressable>
-                ))}
+                    </Pressable>
+                  );
+                })}
               </>
             )}
           </ScrollView>
@@ -1252,7 +1498,7 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
             <Pressable style={s.sheet} onPress={e => e?.stopPropagation?.()}>
               <View style={s.sheetHandle} />
               <Text style={s.actionSheetMeta}>
-                {m.from === me ? 'You' : (m.from || displayName)} · {fullDay(m.at)}, {timeLabel(m.at)}
+                {inChat && m.from === me ? 'You' : (m.from || displayName)} · {fullDay(m.at)}, {timeLabel(m.at)}
               </Text>
               <Text style={s.actionSheetPreview} numberOfLines={2}>{msgSnippet(m)}</Text>
               <View style={s.actionSheetRow}>
@@ -1284,7 +1530,7 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
               <>
                 <Text style={s.sheetTitle}>Different people</Text>
                 <Text style={[s.settingsSub, { textAlign: 'center', fontSize: 13, lineHeight: 19 }]}>
-                  {displayName} ({thread.people.join(', ')}) and {chatTitle(mergeConfirm, me)} ({mergeConfirm.people.join(', ')}) share no matching names. Merge anyway?
+                  {displayName} ({thread.people.join(', ')}) and {chatTitle(mergeConfirm, me, wsId)} ({mergeConfirm.people.join(', ')}) share no matching names. Merge anyway?
                 </Text>
                 <View style={s.sheetBtnRow}>
                   <Pressable style={s.sheetBtn} onPress={() => setMergeConfirm(null)}>
@@ -1311,7 +1557,7 @@ export default function Chat({ thread, folder, me, back, initialJump = -1, initi
                 </Text>
                 <ScrollView style={{ maxHeight: 320 }}>
                   {allThreads.filter(t => t.id !== thread.id).map(t => {
-                    const tName = chatTitle(t, me);
+                    const tName = chatTitle(t, me, wsId);
                     const myPeople = new Set(thread.people.map(p => p.toLowerCase()));
                     const shares = t.people.some(p => myPeople.has(p.toLowerCase()));
                     const firstAt = t.messages[0]?.at;
