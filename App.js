@@ -1,5 +1,5 @@
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Image, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, FlatList, Image, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import Chat, { Avatar, useSaved } from './Chat';
 import {
   appendWsSource,
@@ -25,7 +25,7 @@ import {
   sourceSummary,
   wsKey,
 } from './files';
-import { buildThreadPayload, chatTitle, giphyInfo, guessMe, profileKey, readExport } from './parse';
+import { buildThreadPayload, chatTitle, giphyInfo, guessMe, profileKey, readExport, realPeople } from './parse';
 import useBack from './useBack';
 import Icon from './Icon';
 import s from './styles';
@@ -422,27 +422,37 @@ export default function App() {
     setEditingName('');
   };
 
+  const paint = () => new Promise(r => setTimeout(r, 16));
+
   const removeWorkspace = async id => {
-    await deleteWorkspaceData(id);
-    const next = wsList.filter(w => w.id !== id);
-    saveWorkspaces(next);
-    setWsList(next);
-    if (editingWsId === id) setEditingWsId('');
-    if (pendingWsId === id) setPendingWsId('');
-    if (wsId === id) {
-      const fallback = next[0]?.id || 'default';
-      setActiveWs(fallback);
-      setWsId(fallback);
-      setHidden(readList(wsKey('hiddenChats', fallback)));
-      setMerges(readList(wsKey('merges', fallback)));
-      if (data) {
-        setOpen(null);
-        setData(null);
-        setQuery('');
-        setSearchDate('');
-        setSelectedIds(new Set());
-        setWsSwitcher(false);
+    setWsSwitcher(false);
+    setSettingsOpen(false);
+    setStatus('Removing saved account…');
+    await paint();
+    try {
+      await deleteWorkspaceData(id);
+      const next = wsList.filter(w => w.id !== id);
+      saveWorkspaces(next);
+      setWsList(next);
+      if (editingWsId === id) setEditingWsId('');
+      if (pendingWsId === id) setPendingWsId('');
+      if (wsId === id) {
+        const fallback = next[0]?.id || 'default';
+        setActiveWs(fallback);
+        setWsId(fallback);
+        setHidden(readList(wsKey('hiddenChats', fallback)));
+        setMerges(readList(wsKey('merges', fallback)));
+        if (data) {
+          setOpen(null);
+          setData(null);
+          setQuery('');
+          setSearchDate('');
+          setSelectedIds(new Set());
+        }
       }
+      setStatus('');
+    } catch (e) {
+      setStatus('Could not remove account. ' + e.message);
     }
   };
 
@@ -472,6 +482,8 @@ export default function App() {
 
   const mergeSelected = async () => {
     if (!data || selectedIds.size < 2) return;
+    setStatus(`Merging ${selectedIds.size} chats…`);
+    await paint();
     try {
       const ids = [...selectedIds];
       const targetId = ids[0];
@@ -482,6 +494,7 @@ export default function App() {
       const threads = await readExport(data.folder, nextMerges);
       setData({ ...data, threads });
       setSelectedIds(new Set());
+      setStatus('');
     } catch (e) {
       setStatus('Could not merge chats. ' + e.message);
     }
@@ -515,7 +528,7 @@ export default function App() {
   const applyFolder = async (incoming, merge = false, targetWsId = wsId, nextMerges) => {
     const mergesToUse = nextMerges !== undefined ? nextMerges : readList(wsKey('merges', targetWsId));
     const folder = merge && data ? mergeFolders(data.folder, incoming) : incoming;
-    const threads = await readExport(folder, mergesToUse);
+    const threads = await readExport(folder, mergesToUse, msg => setStatus(msg));
     if (!threads.length) {
       setStatus('No chats found. Pick an Instagram JSON or HTML export folder or ZIP.');
       return false;
@@ -547,6 +560,8 @@ export default function App() {
 
   const mergeChats = async (targetId, sourceId) => {
     if (!data) return;
+    setStatus('Merging chats…');
+    await paint();
     try {
       const nextMerges = [...merges, [targetId, sourceId]];
       localStorage.setItem(k('merges'), JSON.stringify(nextMerges));
@@ -555,6 +570,7 @@ export default function App() {
       const nextThread = threads.find(t => t.id === targetId) || null;
       setData({ ...data, threads });
       setOpen(nextThread ? { thread: nextThread, jump: -1 } : null);
+      setStatus('');
     } catch (e) {
       setStatus('Could not merge chats. ' + e.message);
     }
@@ -574,6 +590,9 @@ export default function App() {
   };
 
   const undoMerges = async () => {
+    setSettingsOpen(false);
+    setStatus('Splitting merged chats…');
+    await paint();
     try {
       localStorage.removeItem(k('merges'));
       setMerges([]);
@@ -582,9 +601,10 @@ export default function App() {
         setOpen(null);
         setData({ ...data, threads });
       }
+      setStatus('');
       setSettingsMsg('Merged chats split back apart');
     } catch (e) {
-      setSettingsMsg('Undo failed: ' + e.message);
+      setStatus('Undo failed: ' + e.message);
     }
   };
 
@@ -598,7 +618,10 @@ export default function App() {
     input.click();
   });
 
-  const guard = fn => () => fn().catch(e => e.name !== 'AbortError' && setStatus('Could not open the export. ' + e.message));
+  const guard = fn => () => fn().catch(e => {
+    if (e.name === 'AbortError') setStatus('');
+    else setStatus('Could not open the export. ' + e.message);
+  });
 
   const choose = guard(async () => {
     const merge = !!data;
@@ -606,7 +629,9 @@ export default function App() {
     const useExisting = merge || !!pendingWsId;
     if (window.showDirectoryPicker) {
       const root = await window.showDirectoryPicker();
+      setSettingsOpen(false);
       setStatus(merge ? 'Adding chats…' : 'Reading your chats…');
+      await paint();
       const ok = await applyFolder(await openFolder(root), merge, targetId);
       if (ok) {
         const src = { kind: 'dir', name: root.name || 'Folder', handle: root };
@@ -616,7 +641,9 @@ export default function App() {
     }
     const list = await pickFiles({ directory: true });
     if (!list) return;
+    setSettingsOpen(false);
     setStatus(merge ? 'Adding chats…' : 'Reading your chats…');
+    await paint();
     const ok = await applyFolder(await openFileList(list), merge, targetId);
     if (ok) {
       const firstDir = (list[0]?.webkitRelativePath || '').split('/')[0] || 'Folder';
@@ -642,8 +669,10 @@ export default function App() {
     }
     if (handles) {
       if (!handles.length) return;
-      const files = await Promise.all(handles.map(f => f.getFile()));
+      setSettingsOpen(false);
       setStatus(merge ? 'Adding ZIP archive…' : 'Opening ZIP archive…');
+      await paint();
+      const files = await Promise.all(handles.map(f => f.getFile()));
       const ok = await applyFolder(await openZips(files), merge, targetId);
       if (ok) {
         const src = {
@@ -657,7 +686,9 @@ export default function App() {
     }
     const list = await pickFiles({ accept: '.zip,application/zip' });
     if (!list) return;
+    setSettingsOpen(false);
     setStatus(merge ? 'Adding ZIP archive…' : 'Opening ZIP archive…');
+    await paint();
     const ok = await applyFolder(await openZips(list), merge, targetId);
     if (ok) {
       const label = list.length === 1 ? list[0].name.replace(/\.zip$/i, '') : `${list.length} ZIPs`;
@@ -677,13 +708,16 @@ export default function App() {
         setStatus(`Select the folder or ZIP(s) to open "${ws.name}" — your edits are saved.`);
         return;
       }
+      setWsSwitcher(false);
+      setSettingsOpen(false);
       setStatus(`Opening ${ws.name}…`);
+      await paint();
       const folder = await openWsSources(sources);
-      if (!folder) return;
+      if (!folder) { setStatus(''); return; }
       const ok = await applyFolder(folder, false, ws.id);
       if (ok) updateWsMeta(ws.id, { updatedAt: Date.now(), summary: sourceSummary(sources) });
     } catch (e) {
-      if (e.name === 'AbortError') return;
+      if (e.name === 'AbortError') { setStatus(''); return; }
       if (e.name === 'PermissionDenied') {
         setStatus(e.message);
         return;
@@ -714,8 +748,10 @@ export default function App() {
       setSettingsMsg('No visible chats to export');
       return;
     }
+    setSettingsOpen(false);
     setExportingZip(true);
     setSettingsMsg('Preparing clean backup ZIP…');
+    await paint();
     try {
       const res = await exportCleanZip({
         threads: visibleThreads,
@@ -728,11 +764,16 @@ export default function App() {
       if (res.cancelled) {
         setSettingsMsg('');
       } else {
+        const sizeNote = res.bytes >= 1024 * 1024 * 1024
+          ? `${(res.bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+          : `${Math.max(0.1, (res.bytes || 0) / (1024 * 1024)).toFixed(1)} MB`;
         const missNote = res.missing ? ` (${res.missing} missing skipped)` : '';
-        setSettingsMsg(`Saved clean ZIP · ${res.chats} ${res.chats === 1 ? 'chat' : 'chats'}, ${res.files} files${missNote}`);
+        setSettingsMsg(`Saved full ZIP (${sizeNote}) · ${res.chats} ${res.chats === 1 ? 'chat' : 'chats'}, ${res.files} files${missNote}`);
+        setSettingsOpen(true);
       }
     } catch (e) {
-      setSettingsMsg('Clean ZIP export failed: ' + e.message);
+      setStatus('Clean ZIP export failed: ' + e.message);
+      setSettingsMsg('');
     } finally {
       setExportingZip(false);
     }
@@ -751,6 +792,9 @@ export default function App() {
     try {
       const list = await pickFiles({ accept: '.json,application/json' });
       if (!list) return;
+      setSettingsOpen(false);
+      setStatus('Restoring backup…');
+      await paint();
       const n = await importSettings(list[0], wsId);
       setHidden(readList(k('hiddenChats')));
       const restoredMerges = readList(k('merges'));
@@ -762,9 +806,11 @@ export default function App() {
         const names = [...new Set(threads.flatMap(t => t.people))];
         setData({ ...data, threads, me: savedMe && names.includes(savedMe) ? savedMe : data.me });
       }
+      setStatus('');
       setSettingsMsg(`Restored ${n} items`);
+      setSettingsOpen(true);
     } catch (e) {
-      setSettingsMsg('Restore failed: ' + e.message);
+      setStatus('Restore failed: ' + e.message);
     }
   };
 
@@ -833,7 +879,7 @@ export default function App() {
   const peopleStats = useMemo(() => {
     const counts = new Map();
     for (const t of visibleThreads) {
-      for (const p of new Set(t.people)) {
+      for (const p of new Set(realPeople(t.people))) {
         counts.set(p, (counts.get(p) || 0) + 1);
       }
     }
@@ -842,6 +888,10 @@ export default function App() {
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   }, [visibleThreads]);
   const topPerson = peopleStats[0]?.name || '';
+
+  const busyText = exportingZip
+    ? (settingsMsg || 'Preparing clean backup ZIP…')
+    : (/^(Reading|Opening|Adding|Merging|Splitting|Restoring|Removing|Preparing|Packing)/.test(status) ? status : '');
 
   let screen;
   if (locked && pinHash) {
@@ -902,8 +952,8 @@ export default function App() {
             <Text style={[s.wsSub, { color: '#0095f6' }]}>Cancel re-selecting files</Text>
           </Pressable>
         )}
-        {!!status && (
-          <Text style={[s.statusText, /^(Reading|Opening)/.test(status) && { color: '#a1a8b3' }]}>{status}</Text>
+        {!!status && !busyText && (
+          <Text style={s.statusText}>{status}</Text>
         )}
         {wsList.length > 0 && (
           <View style={s.wsSection}>
@@ -1024,19 +1074,14 @@ export default function App() {
             </View>
           </View>
         )}
-        {!!status && (() => {
-          const busy = /^(Reading|Opening|Adding)/.test(status);
-          return (
-            <View style={[s.inboxStatus, !busy && s.inboxStatusErr]}>
-              <Text style={[s.inboxStatusText, !busy && { color: '#ff8a8a' }]}>{status}</Text>
-              {!busy && (
-                <Pressable onPress={() => setStatus('')}>
-                  <Icon name="close" size={14} color="#ff8a8a" />
-                </Pressable>
-              )}
-            </View>
-          );
-        })()}
+        {!!status && !busyText && (
+          <View style={[s.inboxStatus, s.inboxStatusErr]}>
+            <Text style={[s.inboxStatusText, { color: '#ff8a8a' }]}>{status}</Text>
+            <Pressable onPress={() => setStatus('')}>
+              <Icon name="close" size={14} color="#ff8a8a" />
+            </Pressable>
+          </View>
+        )}
         <View style={s.searchWrap}>
           <Icon name="search" size={16} color="#7c8594" />
           <TextInput
@@ -1194,103 +1239,105 @@ export default function App() {
         )}
         {settingsOpen && (
           <Pressable style={s.pickerBackdrop} onPress={() => setSettingsOpen(false)}>
-            <Pressable style={s.sheet} onPress={e => e?.stopPropagation?.()}>
+            <Pressable style={[s.sheet, { gap: 10 }]} onPress={e => e?.stopPropagation?.()}>
               <View style={s.sheetHandle} />
               <Text style={s.sheetTitle}>Settings</Text>
-              <ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
-              <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setWsSwitcher(true); }}>
-                <View style={s.settingsIcon}><Icon name="person" size={18} color="#0095f6" /></View>
-                <View style={{ flex: 1 }}>
-                  <Text style={s.settingsTitle}>Switch or rename account</Text>
-                  <Text style={s.settingsSub}>Active: {activeWs?.name || 'Saved Account'}</Text>
+              <Text style={s.settingsGroupLabel}>ACCOUNT</Text>
+              <View style={s.settingsCard}>
+                <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setWsSwitcher(true); }}>
+                  <View style={s.settingsIcon}><Icon name="person" size={18} color="#0095f6" /></View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={s.settingsTitle} numberOfLines={1}>{activeWs?.name || 'Saved Account'}</Text>
+                    <Text style={s.settingsSub}>Switch or rename</Text>
+                  </View>
+                  <Icon name="chevronRight" size={16} color="#5e6775" />
+                </Pressable>
+                <View style={s.settingsDivider} />
+                <View style={s.settingsRow}>
+                  <Pressable
+                    style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, minWidth: 0 }}
+                    onPress={() => { setSettingsOpen(false); setPinSetup(true); }}
+                  >
+                    <View style={s.settingsIcon}><Icon name="lock" size={18} color="#f3f5f7" /></View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={s.settingsTitle}>Passcode lock</Text>
+                      <Text style={s.settingsSub}>{pinHash ? 'On · Tap to change' : 'Off'}</Text>
+                    </View>
+                  </Pressable>
+                  {pinHash ? (
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      <Pressable style={s.settingsMiniBtn} onPress={() => { setSettingsOpen(false); setLocked(true); }}>
+                        <Text style={[s.settingsMiniText, { color: '#0095f6' }]}>Lock</Text>
+                      </Pressable>
+                      <Pressable style={s.settingsMiniBtn} onPress={removePin}>
+                        <Text style={[s.settingsMiniText, { color: '#ff6b6b' }]}>Off</Text>
+                      </Pressable>
+                    </View>
+                  ) : (
+                    <Icon name="chevronRight" size={16} color="#5e6775" />
+                  )}
                 </View>
-              </Pressable>
-              <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setPinSetup(true); }}>
-                <View style={s.settingsIcon}><Icon name="lock" size={18} color="#f3f5f7" /></View>
-                <View style={{ flex: 1 }}>
-                  <Text style={s.settingsTitle}>{pinHash ? 'Change passcode' : 'Set passcode lock'}</Text>
-                  <Text style={s.settingsSub}>4-digit lock stored locally as SHA-256</Text>
-                </View>
-              </Pressable>
-              {pinHash && (
+              </View>
+
+              {(merges.length > 0 || hidden.length > 0) && (
                 <>
-                  <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setLocked(true); }}>
-                    <View style={s.settingsIcon}><Icon name="lock" size={18} color="#0095f6" /></View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={s.settingsTitle}>Lock now</Text>
-                      <Text style={s.settingsSub}>Require passcode to view chats</Text>
-                    </View>
-                  </Pressable>
-                  <Pressable style={s.settingsRow} onPress={removePin}>
-                    <View style={s.settingsIcon}><Icon name="trash" size={18} color="#ff6b6b" /></View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={[s.settingsTitle, { color: '#ff6b6b' }]}>Remove passcode</Text>
-                      <Text style={s.settingsSub}>Disable the lock screen</Text>
-                    </View>
-                  </Pressable>
+                  <Text style={s.settingsGroupLabel}>CHATS</Text>
+                  <View style={s.settingsCard}>
+                    {merges.length > 0 && (
+                      <Pressable style={s.settingsRow} onPress={undoMerges}>
+                        <View style={s.settingsIcon}><Icon name="link" size={17} color="#f59e0b" /></View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={s.settingsTitle}>Undo merges</Text>
+                          <Text style={s.settingsSub}>{merges.length} merged {merges.length === 1 ? 'chat' : 'chats'}</Text>
+                        </View>
+                        <Icon name="chevronRight" size={16} color="#5e6775" />
+                      </Pressable>
+                    )}
+                    {merges.length > 0 && hidden.length > 0 && <View style={s.settingsDivider} />}
+                    {hidden.length > 0 && (
+                      <Pressable style={s.settingsRow} onPress={restoreHidden}>
+                        <View style={s.settingsIcon}><Icon name="back" size={17} color="#0095f6" /></View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={s.settingsTitle}>Restore hidden chats</Text>
+                          <Text style={s.settingsSub}>{hidden.length} hidden</Text>
+                        </View>
+                        <Icon name="chevronRight" size={16} color="#5e6775" />
+                      </Pressable>
+                    )}
+                  </View>
                 </>
               )}
-              <Pressable style={s.settingsRow} onPress={chooseZip}>
-                <View style={s.settingsIcon}><Icon name="zip" size={18} color="#f3f5f7" /></View>
-                <View style={{ flex: 1 }}>
-                  <Text style={s.settingsTitle}>Add ZIP file(s)</Text>
-                  <Text style={s.settingsSub}>Merge more chats/media into this inbox</Text>
-                </View>
-              </Pressable>
-              <Pressable style={s.settingsRow} onPress={choose}>
-                <View style={s.settingsIcon}><Icon name="folder" size={18} color="#f3f5f7" /></View>
-                <View style={{ flex: 1 }}>
-                  <Text style={s.settingsTitle}>Add export folder</Text>
-                  <Text style={s.settingsSub}>Merge another folder into this inbox</Text>
-                </View>
-              </Pressable>
-              {merges.length > 0 && (
-                <Pressable style={s.settingsRow} onPress={undoMerges}>
-                  <View style={s.settingsIcon}><Icon name="link" size={18} color="#f59e0b" /></View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={s.settingsTitle}>Undo merged chats ({merges.length})</Text>
-                    <Text style={s.settingsSub}>Split manually merged chats back apart</Text>
+
+              <Text style={s.settingsGroupLabel}>BACKUP</Text>
+              <View style={s.settingsCard}>
+                <Pressable style={s.settingsRow} onPress={handleCleanZip} disabled={exportingZip}>
+                  <View style={s.settingsIcon}><Icon name="zip" size={18} color="#34d399" /></View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={s.settingsTitle}>{exportingZip ? 'Exporting full ZIP…' : 'Export full backup ZIP'}</Text>
+                    <Text style={s.settingsSub}>Visible chats, photos, videos, voice & edits</Text>
                   </View>
+                  <Icon name="chevronRight" size={16} color="#5e6775" />
                 </Pressable>
-              )}
-              {hidden.length > 0 && (
-                <Pressable style={s.settingsRow} onPress={restoreHidden}>
-                  <View style={s.settingsIcon}><Icon name="person" size={18} color="#0095f6" /></View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={s.settingsTitle}>Restore hidden chats ({hidden.length})</Text>
-                    <Text style={s.settingsSub}>Bring back removed chats to your inbox</Text>
-                  </View>
-                </Pressable>
-              )}
-              <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setOpen(null); setData(null); setQuery(''); setSearchDate(''); setSelectedIds(new Set()); setPendingWsId(''); setStatus(''); }}>
-                <View style={s.settingsIcon}><Icon name="close" size={18} color="#ff6b6b" /></View>
-                <View style={{ flex: 1 }}>
-                  <Text style={[s.settingsTitle, { color: '#ff6b6b' }]}>Close current chats</Text>
-                  <Text style={s.settingsSub}>Start fresh (keeps your pins, stars & themes)</Text>
+                <View style={s.settingsDivider} />
+                <View style={s.settingsPillRow}>
+                  <Pressable style={s.settingsPill} onPress={handleBackup}>
+                    <Icon name="download" size={14} color="#d7dce4" />
+                    <Text style={s.settingsPillText}>Backup JSON</Text>
+                  </Pressable>
+                  <Pressable style={s.settingsPill} onPress={handleRestore}>
+                    <Icon name="upload" size={14} color="#d7dce4" />
+                    <Text style={s.settingsPillText}>Restore JSON</Text>
+                  </Pressable>
                 </View>
+              </View>
+
+              <Pressable
+                style={s.settingsCloseBtn}
+                onPress={() => { setSettingsOpen(false); setOpen(null); setData(null); setQuery(''); setSearchDate(''); setSelectedIds(new Set()); setPendingWsId(''); setStatus(''); }}
+              >
+                <Icon name="close" size={15} color="#ff6b6b" />
+                <Text style={[s.settingsTitle, { color: '#ff6b6b', fontSize: 13.5, fontWeight: '600' }]}>Close current chats</Text>
               </Pressable>
-              <Pressable style={s.settingsRow} onPress={handleCleanZip} disabled={exportingZip}>
-                <View style={s.settingsIcon}><Icon name="zip" size={18} color="#34d399" /></View>
-                <View style={{ flex: 1 }}>
-                  <Text style={s.settingsTitle}>{exportingZip ? 'Exporting clean ZIP…' : 'Export clean backup ZIP'}</Text>
-                  <Text style={s.settingsSub}>Visible chats only with media, avatars & edits</Text>
-                </View>
-              </Pressable>
-              <Pressable style={s.settingsRow} onPress={handleBackup}>
-                <View style={s.settingsIcon}><Icon name="download" size={18} color="#f3f5f7" /></View>
-                <View style={{ flex: 1 }}>
-                  <Text style={s.settingsTitle}>Backup settings</Text>
-                  <Text style={s.settingsSub}>Export nicknames, themes, pins, stars & avatars</Text>
-                </View>
-              </Pressable>
-              <Pressable style={s.settingsRow} onPress={handleRestore}>
-                <View style={s.settingsIcon}><Icon name="upload" size={18} color="#f3f5f7" /></View>
-                <View style={{ flex: 1 }}>
-                  <Text style={s.settingsTitle}>Restore settings</Text>
-                  <Text style={s.settingsSub}>Import a Reread backup JSON file</Text>
-                </View>
-              </Pressable>
-              </ScrollView>
               {!!settingsMsg && <Text style={s.settingsNote}>{settingsMsg}</Text>}
             </Pressable>
           </Pressable>
@@ -1375,6 +1422,15 @@ export default function App() {
     <View style={s.root}>
       <View style={[s.page, width > 480 && s.pageFrame]}>
         {screen}
+        {!!busyText && (
+          <View style={s.loadingBackdrop}>
+            <View style={s.loadingCard}>
+              <ActivityIndicator size="large" color="#0095f6" />
+              <Text style={s.loadingTitle}>{busyText}</Text>
+              <Text style={s.loadingSub}>Everything stays on your device</Text>
+            </View>
+          </View>
+        )}
         {deleteWs && (
           <Pressable style={s.pickerBackdrop} onPress={() => setDeleteWs(null)}>
             <Pressable style={s.sheet} onPress={e => e?.stopPropagation?.()}>

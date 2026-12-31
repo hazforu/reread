@@ -615,58 +615,72 @@ export async function exportCleanZip({ threads, folder, me, wsId, buildPayload, 
   let done = 0;
   let packed = 0;
   let missing = 0;
+  let bytes = 0;
+  const fmtBytes = n => (n >= 1024 * 1024 * 1024
+    ? `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`
+    : `${Math.max(0.1, n / (1024 * 1024)).toFixed(1)} MB`);
   const perThreadMap = new Map();
   for (const t of threads) perThreadMap.set(t.id, new Map());
 
-  for (let i = 0; i < uriTasks.length; i++) {
-    const item = uriTasks[i];
-    done++;
-    if (done === 1 || done % 5 === 0 || done === total) {
-      onProgress?.(`Packing ${done} / ${total} files…`);
-    }
-    try {
-      const b = folder?.blob ? await folder.blob(item.uri) : null;
-      if (b instanceof Blob) {
-        const newTid = idMap.get(item.tid);
-        const origBase = item.uri.replace(/\\/g, '/').split('/').pop() || 'file';
-        const zipPath = `${newTid}/${item.subdir}/${i + 1}_${safeName(origBase, 'file')}`;
-        await writer.add(zipPath, new BlobReader(b), { level: 0 });
-        perThreadMap.get(item.tid).set(item.uri, zipPath);
-        packed++;
-      } else {
+  try {
+    for (let i = 0; i < uriTasks.length; i++) {
+      const item = uriTasks[i];
+      done++;
+      if (done === 1 || done % 3 === 0 || done === total) {
+        onProgress?.(`Packing ${done} / ${total} files · ${fmtBytes(bytes)}`);
+      }
+      try {
+        const b = folder?.blob ? await folder.blob(item.uri) : null;
+        if (b instanceof Blob) {
+          const newTid = idMap.get(item.tid);
+          const origBase = item.uri.replace(/\\/g, '/').split('/').pop() || 'file';
+          const zipPath = `${newTid}/${item.subdir}/${i + 1}_${safeName(origBase, 'file')}`;
+          await writer.add(zipPath, new BlobReader(b), { level: 0 });
+          perThreadMap.get(item.tid).set(item.uri, zipPath);
+          bytes += b.size || 0;
+          packed++;
+        } else {
+          missing++;
+        }
+      } catch {
         missing++;
       }
-    } catch {
-      missing++;
     }
-  }
 
-  for (const a of assetEntries) {
-    done++;
-    onProgress?.(`Packing ${done} / ${total} files…`);
-    await writer.add(a.path, new BlobReader(a.blob), { level: 0 });
-    packed++;
-  }
+    for (const a of assetEntries) {
+      done++;
+      onProgress?.(`Packing ${done} / ${total} files · ${fmtBytes(bytes)}`);
+      await writer.add(a.path, new BlobReader(a.blob), { level: 0 });
+      bytes += a.blob.size || 0;
+      packed++;
+    }
 
-  for (const t of threads) {
-    const newTid = idMap.get(t.id);
-    const map = perThreadMap.get(t.id);
-    const payload = buildPayload(t, t.title, u => (map.has(u) ? map.get(u) : u));
-    await writer.add(`${newTid}/message_1.json`, new TextReader(JSON.stringify(payload)), { level: 6 });
-  }
+    onProgress?.('Finalizing backup ZIP…');
+    for (const t of threads) {
+      const newTid = idMap.get(t.id);
+      const map = perThreadMap.get(t.id);
+      const payload = buildPayload(t, t.title, u => (map.has(u) ? map.get(u) : u));
+      await writer.add(`${newTid}/message_1.json`, new TextReader(JSON.stringify(payload)), { level: 6 });
+    }
 
-  const meta = { app: 'reread-vault', version: 1, exportedAt: Date.now(), prefs, assets };
-  await writer.add('reread-backup.json', new TextReader(JSON.stringify(meta)), { level: 6 });
-  const outBlob = await writer.close();
+    const meta = { app: 'reread-vault', version: 1, exportedAt: Date.now(), prefs, assets };
+    await writer.add('reread-backup.json', new TextReader(JSON.stringify(meta)), { level: 6 });
+    const outBlob = await writer.close();
 
-  if (blobWriter && outBlob) {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(outBlob);
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    if (blobWriter && outBlob) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(outBlob);
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    }
+    return { chats: threads.length, files: packed, missing, bytes, cancelled: false };
+  } catch (e) {
+    if (fileWriter) {
+      try { await fileWriter.abort?.(); } catch { }
+    }
+    throw e;
   }
-  return { chats: threads.length, files: packed, missing, cancelled: false };
 }

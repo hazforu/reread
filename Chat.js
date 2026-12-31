@@ -1,7 +1,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Image, Linking, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { load, save, wsKey } from './files';
-import { chatTitle, exportThreadJson, giphyInfo, profileKey } from './parse';
+import { chatTitle, exportThreadJson, giphyInfo, profileKey, realPeople } from './parse';
 import useBack from './useBack';
 import s from './styles';
 import Icon from './Icon';
@@ -272,8 +272,69 @@ function GifCard({ info, link, compact, onOpen, onMenu }) {
   );
 }
 
-function Shared({ link, owner, shareText, reactions, ringColor, mine, compact, onOpen, onMenu }) {
-  const [show, setShow] = useState(false);
+function colorEmoji(str) {
+  return (str || '').replace(/\u2764(?!\ufe0f)/g, '\u2764\ufe0f');
+}
+
+function ReelCover({ kind, code, fallbackWidth }) {
+  const ref = useRef(null);
+  const [visible, setVisible] = useState(false);
+  const [w, setW] = useState(fallbackWidth);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let ro;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(entries => {
+        const next = entries[0]?.contentRect?.width;
+        if (next && next > 40) setW(next);
+      });
+      ro.observe(el);
+    }
+    let io;
+    if (typeof IntersectionObserver !== 'undefined') {
+      io = new IntersectionObserver(entries => {
+        if (entries.some(e => e.isIntersecting)) {
+          setVisible(true);
+          io.disconnect();
+        }
+      }, { rootMargin: '240px' });
+      io.observe(el);
+    } else {
+      setVisible(true);
+    }
+    return () => {
+      if (ro) ro.disconnect();
+      if (io) io.disconnect();
+    };
+  }, []);
+  const scale = w / 326;
+  return (
+    <View ref={ref} style={s.wall} pointerEvents="none">
+      {visible && h('iframe', {
+        src: `https://www.instagram.com/${kind}/${code}/embed`,
+        loading: 'lazy',
+        tabIndex: -1,
+        scrolling: 'no',
+        style: {
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          width: 326,
+          height: 560,
+          border: 0,
+          display: 'block',
+          background: 'transparent',
+          pointerEvents: 'none',
+          transformOrigin: 'top left',
+          transform: `scale(${scale}) translateY(-56px)`,
+        },
+      })}
+    </View>
+  );
+}
+
+function Shared({ link, owner, reactions, ringColor, mine, compact, onOpen, onMenu }) {
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef(null);
   useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
@@ -293,7 +354,10 @@ function Shared({ link, owner, shareText, reactions, ringColor, mine, compact, o
       </Pressable>
     );
   }
+  const isPost = code[1] === 'p';
   const kind = code[1] === 'reel' ? 'Reel' : code[1] === 'tv' ? 'IGTV' : 'Post';
+  const cardW = compact ? 290 : 216;
+  const cardH = isPost ? (compact ? 290 : 216) : (compact ? 342 : 256);
   const [a, b] = gradFor(owner || code[2]);
   const copy = async () => {
     const ok = await copyToClipboard(link);
@@ -307,41 +371,32 @@ function Shared({ link, owner, shareText, reactions, ringColor, mine, compact, o
       <View
         style={[
           s.reelCard,
-          compact && { width: '100%', height: 320 },
-          !show && { backgroundImage: `linear-gradient(155deg, ${a}88 0%, #24182c 52%, ${b}77 100%)` },
+          { width: compact ? '100%' : cardW, height: cardH },
+          { backgroundImage: `linear-gradient(155deg, ${a}88 0%, #24182c 52%, ${b}77 100%)` },
         ]}
       >
-        {show ? (
-          h('iframe', {
-            src: `https://www.instagram.com/${code[1]}/${code[2]}/embed`,
-            style: { width: '100%', height: '100%', border: 0, background: '#000', display: 'block' },
-            allowFullScreen: true,
-          })
-        ) : (
-          <Pressable style={{ flex: 1 }} onPress={() => setShow(true)} onLongPress={onMenu}>
-            <View style={[s.reelScrimTop, { backgroundImage: 'linear-gradient(180deg, rgba(0,0,0,0.45) 0%, transparent 100%)' }]} pointerEvents="none" />
-            <View style={[s.reelScrimBottom, { backgroundImage: 'linear-gradient(0deg, rgba(0,0,0,0.48) 0%, transparent 100%)' }]} pointerEvents="none" />
-            <View style={s.reelTop}>
-              <Avatar name={owner || 'R'} size={24} />
-              <Text style={s.reelOwner} numberOfLines={1}>{owner || `Instagram ${kind}`}</Text>
+        <ReelCover kind={code[1]} code={code[2]} fallbackWidth={cardW} />
+        <Pressable
+          style={s.reelTapLayer}
+          onPress={() => (onOpen ? onOpen({ kind: code[1], code: code[2], link, owner }) : Linking.openURL(link))}
+          onLongPress={onMenu}
+        >
+          <View style={[s.reelScrimTop, { backgroundImage: 'linear-gradient(180deg, rgba(0,0,0,0.52) 0%, transparent 100%)' }]} pointerEvents="none" />
+          <View style={[s.reelScrimBottom, { backgroundImage: 'linear-gradient(0deg, rgba(0,0,0,0.52) 0%, transparent 100%)' }]} pointerEvents="none" />
+          <View style={s.reelTop}>
+            <Avatar name={owner || 'R'} size={24} />
+            <Text style={s.reelOwner} numberOfLines={1}>{owner || `Instagram ${kind}`}</Text>
+          </View>
+          <View style={s.reelBottom}>
+            <View style={s.reelBadge}>
+              <Icon name="playFill" size={12} color="#1a1a1a" fill="#1a1a1a" strokeWidth={0.5} />
             </View>
-            <View style={s.reelCenter}>
-              <Icon name="playFill" size={42} color="#ffffff" fill="#ffffff" strokeWidth={0.5} />
-            </View>
-            <View style={s.reelBottom}>
-              <View style={s.reelBadge}>
-                <Icon name="playFill" size={12} color="#1a1a1a" fill="#1a1a1a" strokeWidth={0.5} />
-              </View>
-              {!!shareText && (
-                <Text style={s.reelCaption} numberOfLines={2}>{shareText}</Text>
-              )}
-            </View>
-          </Pressable>
-        )}
+          </View>
+        </Pressable>
       </View>
       {!!reactions && (
         <View style={[s.reelReaction, { borderColor: ringColor || '#000000' }]}>
-          <Text style={s.reactionText}>{reactions}</Text>
+          <Text style={s.reactionText}>{colorEmoji(reactions)}</Text>
         </View>
       )}
     </View>
@@ -650,6 +705,7 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
   const [count, setCount] = useState(60);
   const [theme, setTheme] = useState(() => THEMES[Number(localStorage.getItem(k('theme:' + thread.id)))] || THEMES[0]);
   const [full, setFull] = useState(null);
+  const [embed, setEmbed] = useState(null);
   const [nick, setNick] = useState(() => localStorage.getItem(k('nick:' + pk)) || '');
   const [avatar, pickAvatar] = useSaved(k('avatar:' + pk));
   const [wall, pickWall, clearWall] = useSaved(k('wall:' + thread.id));
@@ -668,6 +724,7 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
   useBack(mergeOpen, () => { setMergeConfirm(null); setMergeOpen(false); });
   useBack(menuIdx >= 0, () => setMenuIdx(-1));
   useBack(!!full, () => setFull(null));
+  useBack(!!embed, () => setEmbed(null));
 
   useLayoutEffect(() => {
     if (goTo.current) {
@@ -686,6 +743,13 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
       anchorRef.current = null;
     }
   }, [win]);
+
+  useEffect(() => {
+    if (!embed) return;
+    const onKey = e => { if (e.key === 'Escape') setEmbed(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [embed]);
 
   useEffect(() => {
     if (!full) return;
@@ -730,7 +794,7 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
     };
   }, [all, saved]);
   const inChat = thread.people.includes(me);
-  const isGroup = thread.people.length > 2 || !inChat;
+  const isGroup = realPeople(thread.people).length > 2 || !inChat;
   const tabKeys = Object.keys(media);
   const switchTab = next => {
     const curIdx = tabKeys.indexOf(tab);
@@ -1044,7 +1108,7 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
                   {timeLabel(m.at)}
                 </Text>
               )}
-              {isGroup && !mine && !prevSame && (
+              {((isGroup && !mine) || /^meta\s*ai$/i.test(m.from || '')) && !prevSame && (
                 <Text style={s.senderLabel}>{senderName}</Text>
               )}
               <View style={[s.line, mine && s.right, { marginTop: showDay ? 0 : prevSame ? 2 : isGroup && !mine ? 6 : 10 }]}>
@@ -1062,7 +1126,13 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
                 >
                 {!mine && (
                   <View style={s.side}>
-                    {!nextSame && <Avatar uri={isGroup ? null : avatar} name={isGroup ? senderName : displayName} size={28} />}
+                    {!nextSame && (
+                      <Avatar
+                        uri={isGroup || /^meta\s*ai$/i.test(m.from || '') ? null : avatar}
+                        name={isGroup || /^meta\s*ai$/i.test(m.from || '') ? senderName : displayName}
+                        size={28}
+                      />
+                    )}
                   </View>
                 )}
                 <View style={[s.bubbleWrap, hasReel && { alignItems: mine ? 'flex-end' : 'flex-start', marginBottom: m.reactions && !m.text ? 12 : 2, gap: 4 }]}>
@@ -1071,10 +1141,10 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
                       <Shared
                         link={m.link}
                         owner={m.shareOwner}
-                        shareText={m.shareText}
                         reactions={!m.text ? m.reactions : ''}
                         ringColor={theme.bg}
                         mine={mine}
+                        onOpen={info => setEmbed(info)}
                         onMenu={openMenu}
                       />
                       {!!m.text && (
@@ -1170,10 +1240,11 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
                           <Shared
                             link={m.link}
                             owner={m.shareOwner}
-                            shareText={m.shareText}
                             mine={mine}
                             compact={IG_MEDIA.test(m.link)}
-                            onOpen={gifLink ? () => setFull({ list: [{ u: gifLink.url, kind: gifLink.mp4 ? 'video' : 'gif' }], k: 0 }) : undefined}
+                            onOpen={gifLink
+                              ? () => setFull({ list: [{ u: gifLink.url, kind: gifLink.mp4 ? 'video' : 'gif' }], k: 0 })
+                              : info => setEmbed(info)}
                             onMenu={openMenu}
                           />
                         </View>
@@ -1182,11 +1253,12 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
                   )}
                   {!!m.reactions && (!hasReel || !!m.text) && (
                     <View style={[s.reactionPill, { borderColor: theme.bg }]}>
-                      <Text style={s.reactionText}>{m.reactions}</Text>
+                      <Text style={s.reactionText}>{colorEmoji(m.reactions)}</Text>
                     </View>
                   )}
-                  {(isSaved || isPinned) && (
+                  {(isSaved || isPinned || m.edited) && (
                     <View style={[s.savedMarkRow, mine && { justifyContent: 'flex-end' }]}>
+                      {m.edited && <Text style={s.editedLabel}>Edited</Text>}
                       {isPinned && <Icon name="pin" size={11} color="#0095f6" />}
                       {isSaved && <Icon name="star" size={11} color="#ffd60a" fill="#ffd60a" />}
                     </View>
@@ -1369,7 +1441,7 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
                     })}
                     {(tab === 'play' || tab === 'link') && media[tab].slice(0, count / 6).map(({ m, i }) => (
                       <View key={i} style={s.listCard}>
-                        <Shared link={m.link} owner={m.shareOwner} shareText={m.shareText} compact />
+                        <Shared link={m.link} owner={m.shareOwner} compact onOpen={info => setEmbed(info)} />
                         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                           <Text style={s.muted}>{fullDay(m.at)}</Text>
                           <Pressable onPress={() => jump(i)}>
@@ -1511,6 +1583,16 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
                 {inChat && m.from === me ? 'You' : (m.from || displayName)} · {fullDay(m.at)}, {timeLabel(m.at)}
               </Text>
               <Text style={s.actionSheetPreview} numberOfLines={2}>{msgSnippet(m)}</Text>
+              {m.edited && Array.isArray(m.edits) && m.edits.length > 0 && (
+                <View style={s.editHistoryBox}>
+                  <Text style={s.editHistoryTitle}>Earlier versions</Text>
+                  <ScrollView style={{ maxHeight: 140 }}>
+                    {m.edits.slice().reverse().map((ver, idx) => (
+                      <Text key={idx} style={s.editHistoryItem}>{ver}</Text>
+                    ))}
+                  </ScrollView>
+                </View>
+              )}
               <View style={s.actionSheetRow}>
                 {!!m.text && (
                   <Pressable style={s.actionTile} onPress={() => { copyText(m.text, menuIdx); setMenuIdx(-1); }}>
@@ -1659,6 +1741,31 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
           </Pressable>
         </Pressable>
       )}
+
+      <Modal visible={!!embed} animationType="fade" transparent onRequestClose={() => setEmbed(null)}>
+        <View style={s.viewer}>
+          <View style={s.viewerTop}>
+            <Pressable style={s.iconBtn} onPress={() => setEmbed(null)}>
+              <Icon name="close" size={24} />
+            </Pressable>
+            <Text style={s.viewerCount} numberOfLines={1}>
+              {embed?.owner ? `@${embed.owner}` : (embed?.kind === 'reel' ? 'Instagram Reel' : 'Instagram Post')}
+            </Text>
+            <Pressable style={s.iconBtn} onPress={() => embed?.link && Linking.openURL(embed.link)}>
+              <Icon name="external" size={20} color="#f3f5f7" />
+            </Pressable>
+          </View>
+          {embed && (
+            <View style={s.embedFrameWrap}>
+              {h('iframe', {
+                src: `https://www.instagram.com/${embed.kind}/${embed.code}/embed`,
+                style: { width: '100%', height: '100%', border: 0, display: 'block', background: '#ffffff' },
+                allowFullScreen: true,
+              })}
+            </View>
+          )}
+        </View>
+      </Modal>
 
       <Modal visible={!!full} animationType="fade" transparent onRequestClose={() => setFull(null)}>
         <View style={s.viewer}>

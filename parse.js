@@ -57,24 +57,36 @@ function addKnownName(known, raw) {
 }
 
 function isNotificationText(rawText, sender, known) {
+  if (!rawText || rawText.length > 220) return false;
   const text = normText(rawText);
-  if (!text) return false;
-  if (SKIP_EXACT_RE.test(text)) return true;
-  const notif = NOTIF_ANY_RE.exec(text);
-  if (notif) {
-    const rawSubj = (notif[1] || '').trim();
-    return isKnownSubject(rawSubj.toLowerCase(), sender, known) || looksLikeName(rawSubj);
+  if (!text || text.length > 220) return false;
+  const low = text.toLowerCase();
+  if (low.includes('attachment') || low.includes('unavailable') || low.includes('unsent')) {
+    if (SKIP_EXACT_RE.test(text)) return true;
   }
-  const attach = AUTO_ATTACH_RE.exec(text);
-  if (attach) {
-    const rawSubj = (attach[1] || '').trim();
-    return isKnownSubject(rawSubj.toLowerCase(), sender, known) || looksLikeName(rawSubj);
+  if (
+    low.includes('message') || low.includes('story') || low.includes('reaction') ||
+    low.includes('poll') || low.includes('screenshot') || low.includes('screen') ||
+    low.includes('disappearing') || low.includes('comment')
+  ) {
+    const notif = NOTIF_ANY_RE.exec(text);
+    if (notif) {
+      const rawSubj = (notif[1] || '').trim();
+      return isKnownSubject(rawSubj.toLowerCase(), sender, known) || looksLikeName(rawSubj);
+    }
   }
-  const sentMsg = SENT_MSG_RE.exec(text);
-  if (sentMsg) {
-    const rawSubj = (sentMsg[1] || '').trim();
-    if (isKnownSubject(rawSubj.toLowerCase(), sender, known)) return true;
-    return sentMsg[2] === '.' && looksLikeName(rawSubj);
+  if (low.includes('sent') || low.includes('shared') || low.includes('saved')) {
+    const attach = AUTO_ATTACH_RE.exec(text);
+    if (attach) {
+      const rawSubj = (attach[1] || '').trim();
+      return isKnownSubject(rawSubj.toLowerCase(), sender, known) || looksLikeName(rawSubj);
+    }
+    const sentMsg = SENT_MSG_RE.exec(text);
+    if (sentMsg) {
+      const rawSubj = (sentMsg[1] || '').trim();
+      if (isKnownSubject(rawSubj.toLowerCase(), sender, known)) return true;
+      return sentMsg[2] === '.' && looksLikeName(rawSubj);
+    }
   }
   return false;
 }
@@ -112,11 +124,80 @@ function safeDecode(u) {
   catch { return u; }
 }
 
-function parseHtmlTime(str) {
+const HAS_TZ_RE = /\b(?:utc|gmt|pst|pdt|est|edt|ist|cst|cdt|mst|mdt|bst|cet|cest)\b|[+-]\d{2}:?\d{2}$|Z$/i;
+const LA_FMT = typeof Intl !== 'undefined' ? new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+}) : null;
+
+function tzOffsetMs(utcMs) {
+  if (!LA_FMT) return -8 * 3_600_000;
+  const parts = {};
+  for (const p of LA_FMT.formatToParts(new Date(utcMs))) {
+    if (p.type !== 'literal') parts[p.type] = Number(p.value);
+  }
+  const h = parts.hour === 24 ? 0 : parts.hour;
+  const asUtc = Date.UTC(parts.year, parts.month - 1, parts.day, h, parts.minute, parts.second);
+  return asUtc - utcMs;
+}
+
+export function parseHtmlTime(str) {
   if (!str) return 0;
   const cleaned = normText(str).replace(/(\d{1,2}:\d{2})\s*([ap])\.?\s*m\.?/i, '$1 $2m');
-  const t = Date.parse(cleaned);
-  return Number.isFinite(t) ? t : 0;
+  if (HAS_TZ_RE.test(cleaned)) {
+    const t = Date.parse(cleaned);
+    return Number.isFinite(t) ? t : 0;
+  }
+  const wallUtc = Date.parse(cleaned + ' UTC');
+  if (!Number.isFinite(wallUtc)) {
+    const fallback = Date.parse(cleaned);
+    return Number.isFinite(fallback) ? fallback : 0;
+  }
+  const off1 = tzOffsetMs(wallUtc);
+  const guess = wallUtc - off1;
+  const off2 = tzOffsetMs(guess);
+  return wallUtc - off2;
+}
+
+function alignHtmlOffsets(list) {
+  const htmlMsgs = list.filter(m => m.fromHtml && m.at > 0);
+  const jsonMsgs = list.filter(m => !m.fromHtml && m.at > 0);
+  if (!htmlMsgs.length || !jsonMsgs.length) return list;
+  const byKey = new Map();
+  for (const m of jsonMsgs) {
+    if (!m.text || m.text.length < 3) continue;
+    const key = `${m.from}\0${m.text}`;
+    let arr = byKey.get(key);
+    if (!arr) byKey.set(key, (arr = []));
+    arr.push(m.at);
+  }
+  const counts = new Map();
+  for (const m of htmlMsgs) {
+    if (!m.text || m.text.length < 3) continue;
+    const hits = byKey.get(`${m.from}\0${m.text}`);
+    if (!hits) continue;
+    for (const jat of hits) {
+      const diff = jat - m.at;
+      if (Math.abs(diff) > 24 * 3_600_000) continue;
+      const rounded = Math.round(diff / 1_800_000) * 1_800_000;
+      if (Math.abs(diff - rounded) <= 120_000) {
+        counts.set(rounded, (counts.get(rounded) || 0) + 1);
+      }
+    }
+  }
+  let bestShift = 0;
+  let bestCount = 0;
+  for (const [shift, count] of counts) {
+    if (count > bestCount) { bestCount = count; bestShift = shift; }
+  }
+  if (!bestShift || bestCount < 2) return list;
+  return list.map(m => (m.fromHtml && m.at > 0 ? { ...m, at: m.at + bestShift } : m));
 }
 
 function leadEmoji(str) {
@@ -160,78 +241,84 @@ function parseHtmlExport(html, fallbackTitle = 'Unknown') {
     if (!at) continue;
     const bodyEl = el.querySelector('._a6-p, ._2let');
     if (!bodyEl) continue;
-    const clone = bodyEl.cloneNode(true);
     const photos = [];
     const videos = [];
     const audio = [];
     const gifs = [];
     let sticker = '';
     let link = '';
-    const pushMedia = (raw, tag) => {
-      if (!raw || /^data:/i.test(raw)) return;
-      const u = /^https?:\/\//i.test(raw) ? raw.trim() : safeDecode(raw.replace(/\\/g, '/').replace(/^\.\//, ''));
-      const low = u.toLowerCase();
-      if (tag === 'video' || /\.(mp4|mov|webm|3gp)(?:[?#].*)?$/i.test(low)) {
-        if (/(?:^|\/)(?:audio|audio_files|voice)\//i.test(low)) {
-          if (!audio.includes(u)) audio.push(u);
-        } else if (!videos.includes(u)) {
-          videos.push(u);
-        }
-      } else if (tag === 'audio' || /\.(m4a|aac|mp3|wav|ogg|opus|flac)(?:[?#].*)?$/i.test(low)) {
-        if (!audio.includes(u)) audio.push(u);
-      } else if (/\/stickers?\//i.test(low)) {
-        sticker = u;
-      } else if (/\/gifs?\//i.test(low) || /\.gif(?:[?#].*)?$/i.test(low)) {
-        if (!gifs.includes(u)) gifs.push(u);
-      } else if (!photos.includes(u)) {
-        photos.push(u);
-      }
-    };
-    clone.querySelectorAll('img').forEach(img => {
-      pushMedia(img.getAttribute('src'), 'img');
-      img.remove();
-    });
-    clone.querySelectorAll('video').forEach(v => {
-      pushMedia(v.getAttribute('src') || v.querySelector('source')?.getAttribute('src'), 'video');
-      v.remove();
-    });
-    clone.querySelectorAll('audio').forEach(a => {
-      pushMedia(a.getAttribute('src') || a.querySelector('source')?.getAttribute('src'), 'audio');
-      a.remove();
-    });
     const reactions = [];
-    clone.querySelectorAll('ul._a6-q, ul').forEach(ul => {
-      const items = Array.from(ul.querySelectorAll('li'));
-      if (items.length && items.every(li => !!leadEmoji(li.textContent))) {
-        items.forEach(li => reactions.push({ reaction: leadEmoji(li.textContent) }));
-        ul.remove();
+    let content = '';
+    const hasRich = !!bodyEl.querySelector('img, video, audio, ul, a, script, style');
+    if (!hasRich) {
+      content = normText(bodyEl.textContent || '');
+    } else {
+      const clone = bodyEl.cloneNode(true);
+      const pushMedia = (raw, tag) => {
+        if (!raw || /^data:/i.test(raw)) return;
+        const u = /^https?:\/\//i.test(raw) ? raw.trim() : safeDecode(raw.replace(/\\/g, '/').replace(/^\.\//, ''));
+        const low = u.toLowerCase();
+        if (tag === 'video' || /\.(mp4|mov|webm|3gp)(?:[?#].*)?$/i.test(low)) {
+          if (/(?:^|\/)(?:audio|audio_files|voice)\//i.test(low)) {
+            if (!audio.includes(u)) audio.push(u);
+          } else if (!videos.includes(u)) {
+            videos.push(u);
+          }
+        } else if (tag === 'audio' || /\.(m4a|aac|mp3|wav|ogg|opus|flac)(?:[?#].*)?$/i.test(low)) {
+          if (!audio.includes(u)) audio.push(u);
+        } else if (/\/stickers?\//i.test(low)) {
+          sticker = u;
+        } else if (/\/gifs?\//i.test(low) || /\.gif(?:[?#].*)?$/i.test(low)) {
+          if (!gifs.includes(u)) gifs.push(u);
+        } else if (!photos.includes(u)) {
+          photos.push(u);
+        }
+      };
+      clone.querySelectorAll('img').forEach(img => {
+        pushMedia(img.getAttribute('src'), 'img');
+        img.remove();
+      });
+      clone.querySelectorAll('video').forEach(v => {
+        pushMedia(v.getAttribute('src') || v.querySelector('source')?.getAttribute('src'), 'video');
+        v.remove();
+      });
+      clone.querySelectorAll('audio').forEach(a => {
+        pushMedia(a.getAttribute('src') || a.querySelector('source')?.getAttribute('src'), 'audio');
+        a.remove();
+      });
+      clone.querySelectorAll('ul._a6-q, ul').forEach(ul => {
+        const items = Array.from(ul.querySelectorAll('li'));
+        if (items.length && items.every(li => !!leadEmoji(li.textContent))) {
+          items.forEach(li => reactions.push({ reaction: leadEmoji(li.textContent) }));
+          ul.remove();
+        }
+      });
+      clone.querySelectorAll('a').forEach(a => {
+        const href = (a.getAttribute('href') || '').trim();
+        const label = normText(a.textContent || '');
+        if (!href || /^mailto:/i.test(href) || /^#/.test(href)) return;
+        if (!/^https?:\/\//i.test(href) && MEDIA_EXT_RE.test(href)) {
+          pushMedia(href, 'a');
+          if (/click for (audio|video)|^$/i.test(label)) a.remove();
+          return;
+        }
+        if (/^https?:\/\//i.test(href)) {
+          if (!link) link = href;
+          if (label === href || /^click for (audio|video)$/i.test(label)) a.remove();
+        }
+      });
+      clone.querySelectorAll('script, style').forEach(n => n.remove());
+      clone.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
+      clone.querySelectorAll('div, p').forEach(n => n.append('\n'));
+      const rawLines = [];
+      const textSrc = clone.textContent || '';
+      for (const part of textSrc.split(/\n+/)) {
+        const line = normText(part);
+        if (!line || /^click for (audio|video)$/i.test(line)) continue;
+        rawLines.push(line);
       }
-    });
-    clone.querySelectorAll('a').forEach(a => {
-      const href = (a.getAttribute('href') || '').trim();
-      const label = normText(a.textContent || '');
-      if (!href || /^mailto:/i.test(href) || /^#/.test(href)) return;
-      if (!/^https?:\/\//i.test(href) && MEDIA_EXT_RE.test(href)) {
-        pushMedia(href, 'a');
-        if (/click for (audio|video)|^$/i.test(label)) a.remove();
-        return;
-      }
-      if (/^https?:\/\//i.test(href)) {
-        if (!link) link = href;
-        if (label === href || /^click for (audio|video)$/i.test(label)) a.remove();
-      }
-    });
-    clone.querySelectorAll('script, style').forEach(n => n.remove());
-    clone.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
-    clone.querySelectorAll('div, p').forEach(n => n.append('\n'));
-    const rawLines = [];
-    const textSrc = clone.textContent || '';
-    for (const part of textSrc.split(/\n+/)) {
-      const line = normText(part);
-      if (!line || /^click for (audio|video)$/i.test(line)) continue;
-      rawLines.push(line);
+      content = rawLines.join('\n').trim();
     }
-    const content = rawLines.join('\n').trim();
     people.add(sender);
     const msg = { sender_name: sender, timestamp_ms: at, from_html: true };
     if (content) msg.content = content;
@@ -256,8 +343,60 @@ function parseHtmlExport(html, fallbackTitle = 'Unknown') {
   };
 }
 
+const EDITED_RE = /\s*\(edited\)\s*$/i;
+
+function textSim(a, b) {
+  const wa = new Set(normText(a).toLowerCase().split(' ').filter(Boolean));
+  const wb = new Set(normText(b).toLowerCase().split(' ').filter(Boolean));
+  if (!wa.size || !wb.size) return 0;
+  let shared = 0;
+  for (const w of wa) if (wb.has(w)) shared++;
+  return shared / Math.max(wa.size, wb.size);
+}
+
+function collapseEditedMessages(list) {
+  const out = [];
+  for (const m of list) {
+    if (m.isSystem || m.link || m.photos.length || m.videos.length || m.audio.length || m.gifs.length || m.sticker || m.callDuration !== null) {
+      out.push(m);
+      continue;
+    }
+    if (!EDITED_RE.test(m.text || '')) {
+      out.push(m);
+      continue;
+    }
+    const clean = m.text.replace(EDITED_RE, '').trim();
+    if (!clean) continue;
+    let target = -1;
+    for (let j = out.length - 1; j >= 0 && Math.abs(m.at - out[j].at) <= 20 * 60_000; j--) {
+      const o = out[j];
+      if (o.from !== m.from || o.isSystem || o.link || o.photos.length || o.videos.length || o.audio.length || o.gifs.length || o.sticker || o.callDuration !== null) continue;
+      if (textSim(o.text, clean) >= 0.35 || j === out.length - 1 && Math.abs(m.at - o.at) <= 60_000) {
+        target = j;
+        break;
+      }
+      if (out.length - j > 6) break;
+    }
+    if (target >= 0) {
+      const prev = out[target];
+      const edits = Array.isArray(prev.edits) ? prev.edits.slice() : [];
+      if (prev.text && prev.text !== clean && edits.at(-1) !== prev.text) edits.push(prev.text);
+      const mergedRx = mergeReactions(prev.reactions, m.reactions);
+      out[target] = { ...prev, text: clean, edited: true, edits, reactions: mergedRx };
+    } else {
+      out.push({ ...m, text: clean, edited: true, edits: [] });
+    }
+  }
+  return out;
+}
+
 function dedupeMessages(list) {
-  list.sort((a, b) => a.at - b.at);
+  list.sort((a, b) => {
+    if (a.at !== b.at) return a.at - b.at;
+    const ae = EDITED_RE.test(a.text || '') ? 1 : 0;
+    const be = EDITED_RE.test(b.text || '') ? 1 : 0;
+    return ae - be;
+  });
   const out = [];
   for (const m of list) {
     let dup = -1;
@@ -320,81 +459,94 @@ export function giphyInfo(raw) {
   };
 }
 
-export async function readExport(folder, mergePairs = []) {
+export async function readExport(folder, mergePairs = [], onProgress) {
   const names = Object.keys(folder.files).filter(n => /(?:^|\/)(?:message_\d+\.(?:json|html?)|reread-chat-.+\.json)$/i.test(n));
   const threads = {};
-  for (const name of names) {
-    let data;
-    try {
-      const raw = await folder.file(name).async('string');
-      if (/\.html?$/i.test(name)) {
-        const folderName = name.replace(/\\/g, '/').split('/').slice(-2, -1)[0] || 'Unknown';
-        data = parseHtmlExport(raw, folderName);
-      } else {
-        data = JSON.parse(raw);
+  const CHUNK = 12;
+  let readDone = 0;
+  for (let start = 0; start < names.length; start += CHUNK) {
+    const slice = names.slice(start, start + CHUNK);
+    const loaded = await Promise.all(slice.map(async name => {
+      try {
+        const raw = await folder.file(name).async('string');
+        if (/\.html?$/i.test(name)) {
+          const folderName = name.replace(/\\/g, '/').split('/').slice(-2, -1)[0] || 'Unknown';
+          return { name, data: parseHtmlExport(raw, folderName) };
+        }
+        return { name, data: JSON.parse(raw) };
+      } catch {
+        return { name, data: null };
       }
-    } catch { continue; }
-    if (!data || !Array.isArray(data.messages)) continue;
-    const people = arr(data.participants).map(p => fix(p?.name)).filter(Boolean);
-    const id = canonicalThreadKey(name);
-    const rawTitle = fix(data.title);
-    const t = threads[id] || (threads[id] = {
-      id,
-      title: rawTitle || 'Unknown',
-      people: [],
-      known: new Set(),
-      messages: [],
-    });
-    for (const p of people) {
-      if (!t.people.includes(p)) t.people.push(p);
-      addKnownName(t.known, p);
+    }));
+    readDone += slice.length;
+    if (onProgress && names.length > 6) {
+      onProgress(`Reading ${readDone} / ${names.length} chats…`);
     }
-    if (rawTitle && (t.title === 'Unknown' || t.title.toLowerCase() === 'instagram user')) {
-      t.title = rawTitle;
-    }
-    for (const m of data.messages) {
-      if (!m || typeof m !== 'object') continue;
-      const from = fix(m.sender_name);
-      addKnownName(t.known, from);
-      const photos = arr(m.photos).map(p => p?.uri).filter(Boolean);
-      const videos = arr(m.videos).map(p => p?.uri).filter(Boolean);
-      const audio = arr(m.audio_files).map(p => p?.uri).filter(Boolean);
-      const gifs = arr(m.gifs).map(g => g?.uri).filter(Boolean);
-      const stickerUri = m.sticker?.uri || '';
-      const rawText = fix(m.content).trim();
-      const nickMatch = NICK_RE.exec(normText(rawText));
-      if (nickMatch) addKnownName(t.known, nickMatch[1]);
-      let link = m.share?.link || '';
-      let text = rawText;
-      if (!link && giphyInfo(rawText) && !/\s/.test(rawText)) {
-        link = rawText.replace(/^http:\/\//i, 'https://');
-        text = '';
-      }
-      const callDuration = typeof m.call_duration === 'number' ? m.call_duration : null;
-      const hasMedia = photos.length > 0 || videos.length > 0 || audio.length > 0 || gifs.length > 0 || !!stickerUri;
-      const reactions = arr(m.reactions).map(r => fix(r?.reaction)).join('');
-
-      if (m.is_unsent && !hasMedia && !link && callDuration === null) continue;
-      if (callDuration !== null && SYSTEM_RE.test(normText(text))) text = '';
-      if (!text && !hasMedia && !link && callDuration === null) continue;
-
-      t.messages.push({
-        from,
-        at: m.timestamp_ms || 0,
-        text,
-        isSystem: false,
-        fromHtml: !!m.from_html,
-        photos,
-        videos,
-        audio,
-        gifs,
-        sticker: stickerUri,
-        callDuration,
-        link,
-        shareOwner: fix(m.share?.original_content_owner || m.share?.profile_share_username || ''),
-        shareText: fix(m.share?.share_text || ''),
-        reactions,
+    for (const { name, data } of loaded) {
+      if (!data || !Array.isArray(data.messages)) continue;
+      const people = arr(data.participants).map(p => fix(p?.name)).filter(Boolean);
+      const id = canonicalThreadKey(name);
+      const rawTitle = fix(data.title);
+      const t = threads[id] || (threads[id] = {
+        id,
+        title: rawTitle || 'Unknown',
+        people: [],
+        known: new Set(),
+        messages: [],
       });
+      for (const p of people) {
+        if (!t.people.includes(p)) t.people.push(p);
+        addKnownName(t.known, p);
+      }
+      if (rawTitle && (t.title === 'Unknown' || t.title.toLowerCase() === 'instagram user')) {
+        t.title = rawTitle;
+      }
+      for (const m of data.messages) {
+        if (!m || typeof m !== 'object') continue;
+        const from = fix(m.sender_name);
+        addKnownName(t.known, from);
+        const photos = arr(m.photos).map(p => p?.uri).filter(Boolean);
+        const videos = arr(m.videos).map(p => p?.uri).filter(Boolean);
+        const audio = arr(m.audio_files).map(p => p?.uri).filter(Boolean);
+        const gifs = arr(m.gifs).map(g => g?.uri).filter(Boolean);
+        const stickerUri = m.sticker?.uri || '';
+        const rawText = fix(m.content).trim();
+        if (rawText.length > 0 && rawText.length <= 160 && /nickname/i.test(rawText)) {
+          const nickMatch = NICK_RE.exec(normText(rawText));
+          if (nickMatch) addKnownName(t.known, nickMatch[1]);
+        }
+        let link = m.share?.link || '';
+        let text = rawText;
+        if (!link && rawText.startsWith('http') && !/\s/.test(rawText) && giphyInfo(rawText)) {
+          link = rawText.replace(/^http:\/\//i, 'https://');
+          text = '';
+        }
+        const callDuration = typeof m.call_duration === 'number' ? m.call_duration : null;
+        const hasMedia = photos.length > 0 || videos.length > 0 || audio.length > 0 || gifs.length > 0 || !!stickerUri;
+        const reactions = arr(m.reactions).map(r => fix(r?.reaction)).join('');
+
+        if (m.is_unsent && !hasMedia && !link && callDuration === null) continue;
+        if (callDuration !== null && text.length <= 220 && SYSTEM_RE.test(normText(text))) text = '';
+        if (!text && !hasMedia && !link && callDuration === null) continue;
+
+        t.messages.push({
+          from,
+          at: m.timestamp_ms || 0,
+          text,
+          isSystem: false,
+          fromHtml: !!m.from_html,
+          photos,
+          videos,
+          audio,
+          gifs,
+          sticker: stickerUri,
+          callDuration,
+          link,
+          shareOwner: fix(m.share?.original_content_owner || m.share?.profile_share_username || ''),
+          shareText: fix(m.share?.share_text || ''),
+          reactions,
+        });
+      }
     }
   }
 
@@ -404,11 +556,16 @@ export async function readExport(folder, mergePairs = []) {
       const hasMedia = m.photos.length > 0 || m.videos.length > 0 || m.audio.length > 0 || m.gifs.length > 0 || !!m.sticker;
       const hasAttach = hasMedia || !!m.link || m.callDuration !== null;
       let text = m.text;
-      if (text && isNotificationText(text, m.from, t.known)) {
-        if (!hasAttach) continue;
-        text = '';
+      if (text) {
+        const firstLine = text.split(/\r?\n/)[0].trim();
+        if (isNotificationText(text, m.from, t.known)) {
+          if (!hasAttach) continue;
+          text = '';
+        } else if (hasAttach && isNotificationText(firstLine, m.from, t.known)) {
+          text = '';
+        }
       }
-      const isSystem = !hasAttach && !!text && SYSTEM_RE.test(normText(text));
+      const isSystem = !hasAttach && !!text && text.length <= 220 && SYSTEM_RE.test(normText(text));
       if (!text && !hasAttach) continue;
       cleaned.push(text === m.text && !isSystem ? m : { ...m, text, isSystem });
     }
@@ -430,19 +587,26 @@ export async function readExport(folder, mergePairs = []) {
   }
 
   const list = Object.values(threads);
-  list.forEach(t => { t.messages = dedupeMessages(t.messages); });
+  list.forEach(t => { t.messages = collapseEditedMessages(dedupeMessages(alignHtmlOffsets(t.messages))); });
   return list.sort((a, b) => (b.messages.at(-1)?.at || 0) - (a.messages.at(-1)?.at || 0));
 }
 
 export function guessMe(threads) {
   const count = {};
-  threads.forEach(t => t.people.forEach(p => (count[p] = (count[p] || 0) + 1)));
+  threads.forEach(t => realPeople(t.people).forEach(p => (count[p] = (count[p] || 0) + 1)));
   return Object.keys(count).sort((a, b) => count[b] - count[a])[0] || '';
 }
 
+const BOT_RE = /^meta\s*ai$/i;
+
+export function realPeople(people) {
+  return (people || []).filter(p => !BOT_RE.test((p || '').trim()));
+}
+
 export function profileKey(thread, me) {
-  if (thread && Array.isArray(thread.people) && thread.people.length === 2 && thread.people.includes(me)) {
-    const other = thread.people.find(p => p !== me);
+  const humans = realPeople(thread?.people);
+  if (humans.length === 2 && humans.includes(me)) {
+    const other = humans.find(p => p !== me);
     if (other) return `${thread.id}::${other}`;
   }
   return thread?.id || '';
@@ -454,9 +618,10 @@ export function chatTitle(thread, me, wsId) {
   const pk = profileKey(thread, me);
   const nick = typeof localStorage !== 'undefined' ? localStorage.getItem(`${prefix}nick:${pk}`) : '';
   if (nick) return nick;
-  if (thread.people.length === 2) {
-    if (thread.people.includes(me)) return thread.people.find(p => p !== me) || thread.title;
-    return thread.people.join(' & ');
+  const humans = realPeople(thread?.people);
+  if (humans.length === 2) {
+    if (humans.includes(me)) return humans.find(p => p !== me) || thread.title;
+    return humans.join(' & ');
   }
   return thread.title;
 }

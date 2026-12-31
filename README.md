@@ -49,7 +49,7 @@ Reread opens Instagram JSON exports — from your own account or a friend's copy
 - **Scroll-preserving infinite history** — loads large chats in smooth chunks without jumping your reading spot when scrolling up.
 
 ### Media, Reels, GIFs & Voice Notes
-- **Borderless reel & post cards** — displays creator handle, **`share_text` caption**, reactions, quick open/copy buttons, and tap-to-embed player.
+- **Borderless reel & post cards** — displays creator handle, reactions, quick open/copy buttons, and tap-to-embed player.
 - **Direct GIF & sticker rendering** — renders Giphy `/gifs/`, `/stickers/`, `/clips/`, `/embed/`, Tenor, direct `.gif`/`.webp`/`.mp4` URLs, and local `m.sticker`/`m.gifs` files directly (borderless & transparent for stickers) with automatic host fallback.
 - **Custom voice note player** — waveform bars with tap-to-seek, live duration sync, single-track playback (pausing previous audio automatically), and a dedicated **Voice Notes** tab.
 - **Photos, grids, videos & call logs** — 4-photo grids, missing-file placeholders, audio/missed call bubbles, and a fullscreen media viewer with keyboard arrow navigation.
