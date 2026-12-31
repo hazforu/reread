@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { FlatList, Image, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { FlatList, Image, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import Chat, { Avatar, useSaved } from './Chat';
 import { exportSettings, hashPin, importSettings, load, mergeFolders, openFileList, openFolder, openZips, save } from './files';
 import { chatTitle, guessMe, readExport } from './parse';
+import useBack from './useBack';
 import Icon from './Icon';
 import s from './styles';
 
@@ -11,8 +12,8 @@ function injectWebStyles() {
   const style = document.createElement('style');
   style.id = 'reread-styles';
   style.textContent = `
-    html, body, #root { height: 100%; margin: 0; background: #090b0e; color: #f3f5f7; -webkit-font-smoothing: antialiased; }
-    * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #2f2f33 transparent; }
+    html, body, #root { height: 100%; margin: 0; background: #090b0e; color: #f3f5f7; -webkit-font-smoothing: antialiased; overscroll-behavior-y: contain; }
+    * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #2f2f33 transparent; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
     *::-webkit-scrollbar { width: 6px; height: 6px; }
     *::-webkit-scrollbar-track { background: transparent; }
     *::-webkit-scrollbar-thumb { background: #2f2f33; border-radius: 999px; }
@@ -81,18 +82,25 @@ function NoteBubble({ thread, me, onPress }) {
   );
 }
 
-function ThreadRow({ thread, me, onPress }) {
+function ThreadRow({ thread, me, selecting, selected, onPress, onLongPress }) {
   const [avatar] = useSaved('avatar:' + thread.id);
   const [hover, setHover] = useState(false);
   const name = chatTitle(thread, me);
   const lastAt = thread.messages.at(-1)?.at;
   return (
     <Pressable
-      style={[s.threadRow, hover && s.threadRowHover]}
+      style={[s.threadRow, hover && !selected && s.threadRowHover, selected && s.threadRowSelected]}
+      delayLongPress={360}
       onHoverIn={() => setHover(true)}
       onHoverOut={() => setHover(false)}
       onPress={onPress}
+      onLongPress={onLongPress}
     >
+      {selecting && (
+        <View style={[s.selectDot, selected && s.selectDotOn]}>
+          {selected && <Icon name="check" size={14} color="#ffffff" strokeWidth={2.8} />}
+        </View>
+      )}
       <Avatar uri={avatar} name={name} size={56} />
       <View style={s.threadBody}>
         <Text style={s.threadName} numberOfLines={1}>{name}</Text>
@@ -197,7 +205,18 @@ function PinScreen({ title, subtitle, onComplete, onCancel }) {
   );
 }
 
+function readList(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 export default function App() {
+  const { width } = useWindowDimensions();
   const [data, setData] = useState(null);
   const [open, setOpen] = useState(null);
   const [status, setStatus] = useState('');
@@ -207,28 +226,111 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState('');
   const [rev, setRev] = useState(0);
+  const [hidden, setHidden] = useState(() => readList('hiddenChats'));
+  const [merges, setMerges] = useState(() => readList('merges'));
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [pinHash, setPinHash] = useState(() => localStorage.getItem('appPin') || '');
   const [locked, setLocked] = useState(() => !!localStorage.getItem('appPin'));
   const [pinSetup, setPinSetup] = useState(false);
+  const selecting = selectedIds.size > 0;
+
+  useBack(!!open, () => setOpen(null));
+  useBack(selecting, () => setSelectedIds(new Set()));
+  useBack(picker, () => setPicker(false));
+  useBack(settingsOpen, () => setSettingsOpen(false));
+  useBack(pinSetup, () => setPinSetup(false));
 
   useEffect(() => {
     injectWebStyles();
-    load('folder').then(setPrevious).catch(() => { });
+    load('folder').then(setPrevious).catch(() => {});
   }, []);
 
-  const applyFolder = async (incoming, merge = false) => {
+  useEffect(() => {
+    if (!selecting) return;
+    const onKey = e => { if (e.key === 'Escape') setSelectedIds(new Set()); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selecting]);
+
+  const toggleSelect = id => {
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const hideSelected = () => {
+    const next = [...new Set([...hidden, ...selectedIds])];
+    localStorage.setItem('hiddenChats', JSON.stringify(next));
+    setHidden(next);
+    setSelectedIds(new Set());
+  };
+
+  const mergeSelected = async () => {
+    if (!data || selectedIds.size < 2) return;
+    const ids = [...selectedIds];
+    const targetId = ids[0];
+    const newPairs = ids.slice(1).map(src => [targetId, src]);
+    const nextMerges = [...merges, ...newPairs];
+    localStorage.setItem('merges', JSON.stringify(nextMerges));
+    setMerges(nextMerges);
+    const threads = await readExport(data.folder, nextMerges);
+    setData({ ...data, threads });
+    setSelectedIds(new Set());
+  };
+
+  const applyFolder = async (incoming, merge = false, nextMerges = merges) => {
     const folder = merge && data ? mergeFolders(data.folder, incoming) : incoming;
-    const threads = await readExport(folder);
+    const threads = await readExport(folder, nextMerges);
     if (!threads.length) return setStatus('No chats found. Pick the Instagram export folder or ZIP.');
     const names = [...new Set(threads.flatMap(t => t.people))];
     const savedMe = localStorage.getItem('me');
     const suggested = guessMe(threads);
     const nextMe = names.includes(savedMe) ? savedMe : suggested;
-    setOpen(null);
-    if (!merge) setQuery('');
+    if (!merge) {
+      setOpen(null);
+      setQuery('');
+    }
     setSettingsOpen(false);
     setData({ folder, threads, me: nextMe });
     setStatus('');
+  };
+
+  const mergeChats = async (targetId, sourceId) => {
+    if (!data) return;
+    const nextMerges = [...merges, [targetId, sourceId]];
+    localStorage.setItem('merges', JSON.stringify(nextMerges));
+    setMerges(nextMerges);
+    const threads = await readExport(data.folder, nextMerges);
+    const nextThread = threads.find(t => t.id === targetId) || null;
+    setData({ ...data, threads });
+    setOpen(nextThread ? { thread: nextThread, jump: -1 } : null);
+  };
+
+  const hideChat = id => {
+    const next = [...new Set([...hidden, id])];
+    localStorage.setItem('hiddenChats', JSON.stringify(next));
+    setHidden(next);
+    setOpen(null);
+  };
+
+  const restoreHidden = () => {
+    localStorage.removeItem('hiddenChats');
+    setHidden([]);
+    setSettingsMsg('Hidden chats restored');
+  };
+
+  const undoMerges = async () => {
+    localStorage.removeItem('merges');
+    setMerges([]);
+    if (data) {
+      const threads = await readExport(data.folder, []);
+      setOpen(null);
+      setData({ ...data, threads });
+    }
+    setSettingsMsg('Merged chats split back apart');
   };
 
   const read = async (root, merge = false) => {
@@ -289,11 +391,15 @@ export default function App() {
       const list = await pickFiles({ accept: '.json,application/json' });
       if (!list) return;
       const n = await importSettings(list[0]);
+      setHidden(readList('hiddenChats'));
+      const restoredMerges = readList('merges');
+      setMerges(restoredMerges);
       setRev(r => r + 1);
       if (data) {
+        const threads = await readExport(data.folder, restoredMerges);
         const savedMe = localStorage.getItem('me');
-        const names = [...new Set(data.threads.flatMap(t => t.people))];
-        if (savedMe && names.includes(savedMe)) setData({ ...data, me: savedMe });
+        const names = [...new Set(threads.flatMap(t => t.people))];
+        setData({ ...data, threads, me: savedMe && names.includes(savedMe) ? savedMe : data.me });
       }
       setSettingsMsg(`Restored ${n} items`);
     } catch (e) {
@@ -308,30 +414,34 @@ export default function App() {
     setSettingsMsg('Passcode removed');
   };
 
-  const filtered = useMemo(() => {
+  const visibleThreads = useMemo(() => {
     if (!data) return [];
+    const hiddenSet = new Set(hidden);
+    return data.threads.filter(t => !hiddenSet.has(t.id));
+  }, [data, hidden]);
+
+  const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return data.threads;
-    return data.threads.filter(t => {
-      const name = chatTitle(t, data.me);
+    if (!q) return visibleThreads;
+    return visibleThreads.filter(t => {
+      const name = chatTitle(t, data?.me);
       return name.toLowerCase().includes(q) || t.title.toLowerCase().includes(q);
     });
-  }, [data, query, rev]);
+  }, [visibleThreads, data, query, rev]);
 
   const msgHits = useMemo(() => {
-    if (!data) return [];
     const q = query.trim().toLowerCase();
     if (q.length < 2) return [];
     const out = [];
-    for (const thread of data.threads) {
+    for (const thread of visibleThreads) {
       const msgs = thread.messages;
       for (let i = msgs.length - 1; i >= 0 && out.length < 100; i--) {
-        if (msgs[i].text.toLowerCase().includes(q)) out.push({ thread, msg: msgs[i], index: i });
+        if (!msgs[i].isSystem && msgs[i].text.toLowerCase().includes(q)) out.push({ thread, msg: msgs[i], index: i });
       }
       if (out.length >= 100) break;
     }
     return out.sort((a, b) => b.msg.at - a.msg.at);
-  }, [data, query]);
+  }, [visibleThreads, query]);
 
   const peopleStats = useMemo(() => {
     if (!data) return [];
@@ -426,11 +536,15 @@ export default function App() {
   } else if (open) {
     screen = (
       <Chat
-        key={`${open.thread.id}:${open.jump}:${rev}`}
+        key={`${open.thread.id}:${open.thread.messages.length}:${open.jump}:${rev}`}
         thread={open.thread}
         folder={data.folder}
         me={data.me}
         initialJump={open.jump}
+        initialQuery={open.query || ''}
+        allThreads={visibleThreads}
+        onMerge={sourceId => mergeChats(open.thread.id, sourceId)}
+        onHide={() => hideChat(open.thread.id)}
         back={() => setOpen(null)}
       />
     );
@@ -438,23 +552,46 @@ export default function App() {
     const isSearching = query.trim().length > 0;
     screen = (
       <View style={{ flex: 1, backgroundColor: '#0c1014' }}>
-        <View style={s.inboxHeader}>
-          <Pressable style={s.meBtn} onPress={() => setPicker(true)}>
-            <Text style={s.inboxTitle}>{data.me || 'Inbox'}</Text>
-            <Icon name="chevronDown" size={18} color="#f3f5f7" />
-          </Pressable>
-          <View style={s.headerActions}>
-            <Pressable style={s.iconBtn} onPress={chooseZip}>
-              <Icon name="zip" size={19} color="#f3f5f7" />
-            </Pressable>
-            <Pressable style={s.iconBtn} onPress={choose}>
-              <Icon name="folder" size={20} color="#f3f5f7" />
-            </Pressable>
-            <Pressable style={s.iconBtn} onPress={() => { setSettingsMsg(''); setSettingsOpen(true); }}>
-              <Icon name="settings" size={20} color="#f3f5f7" />
-            </Pressable>
+        {selecting ? (
+          <View style={s.selectHeader}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Pressable style={s.iconBtn} onPress={() => setSelectedIds(new Set())}>
+                <Icon name="close" size={21} color="#f3f5f7" />
+              </Pressable>
+              <Text style={s.selectCount}>{selectedIds.size} selected</Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {selectedIds.size >= 2 && (
+                <Pressable style={s.selectActionBtn} onPress={mergeSelected}>
+                  <Icon name="link" size={16} color="#0095f6" />
+                  <Text style={s.selectActionText}>Merge</Text>
+                </Pressable>
+              )}
+              <Pressable style={s.selectActionBtn} onPress={hideSelected}>
+                <Icon name="trash" size={16} color="#ff6b6b" />
+                <Text style={[s.selectActionText, { color: '#ff6b6b' }]}>Remove</Text>
+              </Pressable>
+            </View>
           </View>
-        </View>
+        ) : (
+          <View style={s.inboxHeader}>
+            <Pressable style={s.meBtn} onPress={() => setPicker(true)}>
+              <Text style={s.inboxTitle}>{data.me || 'Inbox'}</Text>
+              <Icon name="chevronDown" size={18} color="#f3f5f7" />
+            </Pressable>
+            <View style={s.headerActions}>
+              <Pressable style={s.iconBtn} onPress={chooseZip}>
+                <Icon name="zip" size={19} color="#f3f5f7" />
+              </Pressable>
+              <Pressable style={s.iconBtn} onPress={choose}>
+                <Icon name="folder" size={20} color="#f3f5f7" />
+              </Pressable>
+              <Pressable style={s.iconBtn} onPress={() => { setSettingsMsg(''); setSettingsOpen(true); }}>
+                <Icon name="settings" size={20} color="#f3f5f7" />
+              </Pressable>
+            </View>
+          </View>
+        )}
         <View style={s.searchWrap}>
           <Icon name="search" size={16} color="#7c8594" />
           <TextInput
@@ -476,9 +613,9 @@ export default function App() {
           keyExtractor={t => t.id}
           ListHeaderComponent={(
             <View>
-              {!isSearching && data.threads.length > 0 && (
+              {!isSearching && visibleThreads.length > 0 && (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.notesRow}>
-                  {data.threads.slice(0, 12).map(t => (
+                  {visibleThreads.slice(0, 12).map(t => (
                     <NoteBubble key={t.id} thread={t} me={data.me} onPress={() => setOpen({ thread: t, jump: -1 })} />
                   ))}
                 </ScrollView>
@@ -498,7 +635,14 @@ export default function App() {
             </View>
           ) : null}
           renderItem={({ item }) => (
-            <ThreadRow thread={item} me={data.me} onPress={() => setOpen({ thread: item, jump: -1 })} />
+            <ThreadRow
+              thread={item}
+              me={data.me}
+              selecting={selecting}
+              selected={selectedIds.has(item.id)}
+              onPress={() => (selecting ? toggleSelect(item.id) : setOpen({ thread: item, jump: -1 }))}
+              onLongPress={() => toggleSelect(item.id)}
+            />
           )}
           ListFooterComponent={isSearching && msgHits.length > 0 ? (
             <View>
@@ -512,7 +656,7 @@ export default function App() {
                   hit={hit}
                   me={data.me}
                   query={query}
-                  onPress={() => setOpen({ thread: hit.thread, jump: hit.index })}
+                  onPress={() => setOpen({ thread: hit.thread, jump: hit.index, query })}
                 />
               ))}
             </View>
@@ -603,6 +747,24 @@ export default function App() {
                   <Text style={s.settingsSub}>Merge another folder into this inbox</Text>
                 </View>
               </Pressable>
+              {merges.length > 0 && (
+                <Pressable style={s.settingsRow} onPress={undoMerges}>
+                  <View style={s.settingsIcon}><Icon name="link" size={18} color="#f59e0b" /></View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={s.settingsTitle}>Undo merged chats ({merges.length})</Text>
+                    <Text style={s.settingsSub}>Split manually merged chats back apart</Text>
+                  </View>
+                </Pressable>
+              )}
+              {hidden.length > 0 && (
+                <Pressable style={s.settingsRow} onPress={restoreHidden}>
+                  <View style={s.settingsIcon}><Icon name="person" size={18} color="#0095f6" /></View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={s.settingsTitle}>Restore hidden chats ({hidden.length})</Text>
+                    <Text style={s.settingsSub}>Bring back removed chats to your inbox</Text>
+                  </View>
+                </Pressable>
+              )}
               <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setOpen(null); setData(null); setQuery(''); }}>
                 <View style={s.settingsIcon}><Icon name="close" size={18} color="#ff6b6b" /></View>
                 <View style={{ flex: 1 }}>
@@ -634,7 +796,7 @@ export default function App() {
 
   return (
     <View style={s.root}>
-      <View style={s.page}>{screen}</View>
+      <View style={[s.page, width > 480 && s.pageFrame]}>{screen}</View>
     </View>
   );
 }

@@ -1,7 +1,8 @@
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Image, Linking, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { load, save } from './files';
-import { chatTitle } from './parse';
+import { chatTitle, exportThreadJson } from './parse';
+import useBack from './useBack';
 import s from './styles';
 import Icon from './Icon';
 
@@ -424,7 +425,21 @@ function readJson(key, fallback) {
   }
 }
 
-export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
+function renderMarked(text, query) {
+  const q = (query || '').trim();
+  if (!q) return text;
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx < 0) return text;
+  return (
+    <>
+      {text.slice(0, idx)}
+      <Text style={s.markText}>{text.slice(idx, idx + q.length)}</Text>
+      {text.slice(idx + q.length)}
+    </>
+  );
+}
+
+export default function Chat({ thread, folder, me, back, initialJump = -1, initialQuery = '', allThreads = [], onMerge, onHide }) {
   const all = thread.messages;
   const last = () => ({ from: Math.max(0, all.length - STEP), to: all.length, mark: -1 });
   const [win, setWin] = useState(() => (
@@ -432,14 +447,20 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
       ? { from: Math.max(0, initialJump - STEP / 2), to: Math.min(all.length, initialJump + STEP / 2), mark: initialJump }
       : last()
   ));
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialQuery);
+  const [markQuery, setMarkQuery] = useState(initialQuery);
+  const [flashIdx, setFlashIdx] = useState(initialJump);
   const [view, setView] = useState(null);
   const [themes, setThemes] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeConfirm, setMergeConfirm] = useState(null);
   const [tab, setTab] = useState('media');
   const [tabDir, setTabDir] = useState(0);
   const [dragX, setDragX] = useState(0);
   const [naming, setNaming] = useState(false);
-  const [stampIdx, setStampIdx] = useState(initialJump >= 0 ? initialJump : -1);
+  const [menuIdx, setMenuIdx] = useState(-1);
+  const [revealX, setRevealX] = useState(0);
+  const [revealing, setRevealing] = useState(false);
   const [saved, setSaved] = useState(() => new Set(readJson('saved:' + thread.id, [])));
   const [pinned, setPinned] = useState(() => localStorage.getItem('pin:' + thread.id) || '');
   const [copiedIdx, setCopiedIdx] = useState(-1);
@@ -454,6 +475,13 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
   const marked = useRef(null);
   const goTo = useRef(initialJump >= 0 ? 'mark' : 'end');
   const swipe = useRef(null);
+  const chatSwipe = useRef(null);
+
+  useBack(view !== null, () => setView(null));
+  useBack(themes, () => setThemes(false));
+  useBack(mergeOpen, () => { setMergeConfirm(null); setMergeOpen(false); });
+  useBack(menuIdx >= 0, () => setMenuIdx(-1));
+  useBack(!!full, () => setFull(null));
 
   useLayoutEffect(() => {
     if (!goTo.current) return;
@@ -481,7 +509,7 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
     if (!q) return [];
     const out = [];
     for (let i = all.length - 1; i >= 0 && out.length < 200; i--) {
-      if (all[i].text.toLowerCase().includes(q)) out.push(i);
+      if (!all[i].isSystem && all[i].text.toLowerCase().includes(q)) out.push(i);
     }
     return out;
   }, [all, query]);
@@ -568,9 +596,16 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
     });
   };
 
-  const jump = i => {
+  useEffect(() => {
+    if (flashIdx < 0) return;
+    const t = setTimeout(() => setFlashIdx(-1), 1900);
+    return () => clearTimeout(t);
+  }, [flashIdx]);
+
+  const jump = (i, highlightTerm = '') => {
     goTo.current = 'mark';
-    setStampIdx(i);
+    setFlashIdx(i);
+    setMarkQuery(highlightTerm);
     setWin({ from: Math.max(0, i - STEP / 2), to: Math.min(all.length, i + STEP / 2), mark: i });
     setView(null);
   };
@@ -621,6 +656,32 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
     setCopiedIdx(i);
     setTimeout(() => setCopiedIdx(c => (c === i ? -1 : c)), 1400);
   };
+  const onChatTouchStart = e => {
+    const t = e.touches?.[0];
+    if (!t) return;
+    chatSwipe.current = { x: t.clientX, y: t.clientY, lock: null };
+  };
+  const onChatTouchMove = e => {
+    const s0 = chatSwipe.current;
+    const t = e.touches?.[0];
+    if (!s0 || !t) return;
+    const dx = t.clientX - s0.x;
+    const dy = t.clientY - s0.y;
+    if (!s0.lock && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+      s0.lock = Math.abs(dx) > Math.abs(dy) * 1.25 && dx < 0 ? 'x' : 'y';
+      if (s0.lock === 'x') setRevealing(true);
+    }
+    if (s0.lock === 'x') {
+      const clamped = Math.max(-64, Math.min(0, dx * 0.72));
+      setRevealX(clamped);
+    }
+  };
+  const onChatTouchEnd = () => {
+    chatSwipe.current = null;
+    setRevealing(false);
+    setRevealX(0);
+  };
+  const revealOpacity = Math.min(1, Math.abs(revealX) / 42);
   const displayName = nick || chatTitle(thread, me);
 
   const action = (icon, label, onPress) => (
@@ -701,6 +762,11 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
         ref={scroll}
         onScroll={onScroll}
         scrollEventThrottle={32}
+        onTouchStart={onChatTouchStart}
+        onTouchMove={onChatTouchMove}
+        onTouchEnd={onChatTouchEnd}
+        onTouchCancel={onChatTouchEnd}
+        style={{ touchAction: 'pan-y' }}
         contentContainerStyle={{ flexGrow: 1, paddingTop: pinnedEntry ? 164 : 108, paddingBottom: 78 }}
       >
         {all.slice(win.from, win.to).map((m, n) => {
@@ -709,8 +775,21 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
           const prev = all[i - 1];
           const next = all[i + 1];
           const showDay = i === 0 || m.at - prev.at > 36e5;
-          const prevSame = !showDay && prev?.from === m.from;
-          const nextSame = next?.from === m.from && next.at - m.at <= 36e5;
+          const prevSame = !showDay && !prev?.isSystem && prev?.from === m.from;
+          const nextSame = !next?.isSystem && next?.from === m.from && next.at - m.at <= 36e5;
+          if (m.isSystem) {
+            return (
+              <View key={i} ref={i === win.mark ? marked : null}>
+                {showDay && (
+                  <Text style={s.day}>
+                    {i === 0 || fullDay(prev.at) !== fullDay(m.at) ? `${dayLabel(m.at)}, ` : ''}
+                    {timeLabel(m.at)}
+                  </Text>
+                )}
+                <Text style={s.systemEvent}>{m.text}</Text>
+              </View>
+            );
+          }
           const gifs = m.gifs || [];
           const hasCall = typeof m.callDuration === 'number';
           const onlyMedia = !m.text && !m.link && !hasCall && m.audio.length === 0 && (m.photos.length > 0 || gifs.length > 0 || m.videos.length > 0);
@@ -719,13 +798,14 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
             prevSame && (mine ? { borderTopRightRadius: 5 } : { borderTopLeftRadius: 5 }),
             nextSame && (mine ? { borderBottomRightRadius: 5 } : { borderBottomLeftRadius: 5 }),
           ];
-          const showStamp = stampIdx === i;
           const key = msgKey(m, i);
           const isSaved = saved.has(key);
           const isPinned = pinned === key;
+          const isFlashed = flashIdx === i;
+          const openMenu = () => setMenuIdx(i);
           const senderName = m.from || displayName;
           return (
-            <View key={i} ref={i === win.mark ? marked : null}>
+            <View key={i} ref={i === win.mark ? marked : null} style={isFlashed && s.jumpFlash}>
               {showDay && (
                 <Text style={s.day}>
                   {i === 0 || fullDay(prev.at) !== fullDay(m.at) ? `${dayLabel(m.at)}, ` : ''}
@@ -736,6 +816,30 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
                 <Text style={s.senderLabel}>{senderName}</Text>
               )}
               <View style={[s.line, mine && s.right, { marginTop: showDay ? 0 : prevSame ? 2 : isGroup && !mine ? 6 : 10 }]}>
+                <Text
+                  pointerEvents="none"
+                  style={[
+                    s.swipeTime,
+                    {
+                      opacity: revealOpacity,
+                      transition: revealing ? 'none' : 'opacity 200ms ease-out',
+                    },
+                  ]}
+                >
+                  {timeLabel(m.at)}
+                </Text>
+                <View
+                  style={[
+                    {
+                      flex: 1,
+                      flexDirection: 'row',
+                      alignItems: 'flex-end',
+                      justifyContent: mine ? 'flex-end' : 'flex-start',
+                      transform: [{ translateX: revealX }],
+                      transition: revealing ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    },
+                  ]}
+                >
                 {!mine && (
                   <View style={s.side}>
                     {!nextSame && <Avatar uri={isGroup ? null : avatar} name={isGroup ? senderName : displayName} size={28} />}
@@ -750,7 +854,7 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
                         reactions={!m.text ? m.reactions : ''}
                         ringColor={theme.bg}
                         mine={mine}
-                        onMenu={() => setStampIdx(showStamp ? -1 : i)}
+                        onMenu={openMenu}
                       />
                       {!!m.text && (
                         <View
@@ -758,11 +862,12 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
                             s.bubble,
                             { alignSelf: mine ? 'flex-end' : 'flex-start', backgroundColor: mine ? theme.mine : theme.theirs },
                             mine && { backgroundImage: theme.grad },
-                            i === win.mark && s.marked,
                           ]}
                         >
-                          <Pressable onPress={() => setStampIdx(showStamp ? -1 : i)} style={{ cursor: 'auto' }}>
-                            <Text style={[s.text, { userSelect: 'text' }, !mine && { color: '#f5f5f5' }]}>{m.text}</Text>
+                          <Pressable onPress={openMenu} onLongPress={openMenu} style={{ cursor: 'auto' }}>
+                            <Text style={[s.text, { userSelect: 'text' }, !mine && { color: '#f3f5f7' }]}>
+                              {renderMarked(m.text, win.mark === i ? markQuery : '')}
+                            </Text>
                           </Pressable>
                         </View>
                       )}
@@ -775,7 +880,6 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
                         !onlyMedia && mine && { backgroundImage: theme.grad },
                         onlyMedia && s.mediaBubble,
                         radii,
-                        i === win.mark && s.marked,
                       ]}
                     >
                       {m.photos.length > 0 && (
@@ -787,7 +891,7 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
                               uri={u}
                               style={m.photos.length > 1 ? s.tile : s.photo}
                               onOpen={() => setFull({ list: m.photos.map(p => ({ u: p, kind: 'photo' })), k })}
-                              onMenu={() => setStampIdx(showStamp ? -1 : i)}
+                              onMenu={openMenu}
                             />
                           ))}
                         </View>
@@ -799,7 +903,7 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
                             uri={u}
                             style={s.photo}
                             onOpen={() => setFull({ list: gifs.map(g => ({ u: g, kind: 'photo' })), k })}
-                            onMenu={() => setStampIdx(showStamp ? -1 : i)}
+                            onMenu={openMenu}
                           />
                         </View>
                       ))}
@@ -821,8 +925,10 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
                         </View>
                       )}
                       {!!m.text && (
-                        <Pressable onPress={() => setStampIdx(showStamp ? -1 : i)} style={{ cursor: 'auto' }}>
-                          <Text style={[s.text, { userSelect: 'text' }, !mine && { color: '#f5f5f5' }]}>{m.text}</Text>
+                        <Pressable onPress={openMenu} onLongPress={openMenu} style={{ cursor: 'auto' }}>
+                          <Text style={[s.text, { userSelect: 'text' }, !mine && { color: '#f3f5f7' }]}>
+                            {renderMarked(m.text, win.mark === i ? markQuery : '')}
+                          </Text>
                         </Pressable>
                       )}
                       {!!m.link && (
@@ -837,37 +943,13 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
                       <Text style={s.reactionText}>{m.reactions}</Text>
                     </View>
                   )}
-                  {(isSaved || isPinned) && !showStamp && (
+                  {(isSaved || isPinned) && (
                     <View style={[s.savedMarkRow, mine && { justifyContent: 'flex-end' }]}>
                       {isPinned && <Icon name="pin" size={11} color="#0095f6" />}
                       {isSaved && <Icon name="star" size={11} color="#ffd60a" fill="#ffd60a" />}
                     </View>
                   )}
-                  {showStamp && (
-                    <View style={[s.msgMetaRow, mine && s.msgMetaRight]}>
-                      <Text style={s.msgStamp}>{fullDay(m.at)}, {timeLabel(m.at)}</Text>
-                      {!!m.text && (
-                        <Pressable style={s.msgActionBtn} onPress={() => copyText(m.text, i)}>
-                          <Icon
-                            name={copiedIdx === i ? 'check' : 'copy'}
-                            size={13}
-                            color={copiedIdx === i ? '#34d399' : '#d1d1d6'}
-                          />
-                        </Pressable>
-                      )}
-                      <Pressable style={s.msgActionBtn} onPress={() => toggleSave(m, i)}>
-                        <Icon
-                          name="star"
-                          size={13}
-                          color={isSaved ? '#ffd60a' : '#d1d1d6'}
-                          fill={isSaved ? '#ffd60a' : 'none'}
-                        />
-                      </Pressable>
-                      <Pressable style={s.msgActionBtn} onPress={() => togglePin(m, i)}>
-                        <Icon name="pin" size={13} color={isPinned ? '#0095f6' : '#d1d1d6'} />
-                      </Pressable>
-                    </View>
-                  )}
+                </View>
                 </View>
               </View>
             </View>
@@ -942,6 +1024,17 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
             {menuItem('send', 'Message on Instagram', user ? `Open DM with @${user}` : 'Add username to open DM', openDm)}
             {menuItem('brush', 'Theme', theme.name + (wall ? ' · Custom wallpaper' : ''), openThemes)}
             {menuItem('tag', 'Nicknames', user ? `@${user}` : 'Set display name or handle', () => setNaming(n => !n))}
+            {onMerge && allThreads.length > 1 && menuItem('link', 'Merge with another chat', 'Combine timelines and remove duplicates', () => setMergeOpen(true))}
+            {menuItem('download', 'Export chat JSON', 'Save merged message history locally', () => exportThreadJson(thread, me))}
+            {onHide && (
+              <Pressable style={s.menuItem} onPress={onHide}>
+                <Icon name="trash" size={22} color="#ff6b6b" />
+                <View style={{ flex: 1 }}>
+                  <Text style={[s.menuItemText, { color: '#ff6b6b' }]}>Remove chat</Text>
+                  <Text style={s.menuItemSub}>Hide from inbox (restorable in Settings)</Text>
+                </View>
+              </Pressable>
+            )}
             {naming && (
               <View style={s.nickForm}>
                 <TextInput
@@ -1132,7 +1225,7 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
                   </View>
                 )}
                 {hits.map(i => (
-                  <Pressable key={i} style={s.hitRow} onPress={() => jump(i)}>
+                  <Pressable key={i} style={s.hitRow} onPress={() => jump(i, query)}>
                     <Avatar uri={all[i].from === me ? null : (isGroup ? null : avatar)} name={all[i].from === me ? me : (all[i].from || displayName)} size={38} />
                     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
@@ -1147,6 +1240,119 @@ export default function Chat({ thread, folder, me, back, initialJump = -1 }) {
             )}
           </ScrollView>
         </View>
+      )}
+
+      {menuIdx >= 0 && all[menuIdx] && (() => {
+        const m = all[menuIdx];
+        const key = msgKey(m, menuIdx);
+        const isSaved = saved.has(key);
+        const isPinned = pinned === key;
+        return (
+          <Pressable style={s.sheetBackdrop} onPress={() => setMenuIdx(-1)}>
+            <Pressable style={s.sheet} onPress={e => e?.stopPropagation?.()}>
+              <View style={s.sheetHandle} />
+              <Text style={s.actionSheetMeta}>
+                {m.from === me ? 'You' : (m.from || displayName)} · {fullDay(m.at)}, {timeLabel(m.at)}
+              </Text>
+              <Text style={s.actionSheetPreview} numberOfLines={2}>{msgSnippet(m)}</Text>
+              <View style={s.actionSheetRow}>
+                {!!m.text && (
+                  <Pressable style={s.actionTile} onPress={() => { copyText(m.text, menuIdx); setMenuIdx(-1); }}>
+                    <Icon name={copiedIdx === menuIdx ? 'check' : 'copy'} size={20} color={copiedIdx === menuIdx ? '#34d399' : '#f3f5f7'} />
+                    <Text style={s.actionTileLabel}>Copy</Text>
+                  </Pressable>
+                )}
+                <Pressable style={s.actionTile} onPress={() => { toggleSave(m, menuIdx); setMenuIdx(-1); }}>
+                  <Icon name="star" size={20} color={isSaved ? '#ffd60a' : '#f3f5f7'} fill={isSaved ? '#ffd60a' : 'none'} />
+                  <Text style={s.actionTileLabel}>{isSaved ? 'Unsave' : 'Save'}</Text>
+                </Pressable>
+                <Pressable style={s.actionTile} onPress={() => { togglePin(m, menuIdx); setMenuIdx(-1); }}>
+                  <Icon name="pin" size={20} color={isPinned ? '#0095f6' : '#f3f5f7'} />
+                  <Text style={s.actionTileLabel}>{isPinned ? 'Unpin' : 'Pin'}</Text>
+                </Pressable>
+              </View>
+            </Pressable>
+          </Pressable>
+        );
+      })()}
+
+      {mergeOpen && (
+        <Pressable style={s.sheetBackdrop} onPress={() => { setMergeOpen(false); setMergeConfirm(null); }}>
+          <Pressable style={s.sheet} onPress={e => e?.stopPropagation?.()}>
+            <View style={s.sheetHandle} />
+            {mergeConfirm ? (
+              <>
+                <Text style={s.sheetTitle}>Different people</Text>
+                <Text style={[s.settingsSub, { textAlign: 'center', fontSize: 13, lineHeight: 19 }]}>
+                  {displayName} ({thread.people.join(', ')}) and {chatTitle(mergeConfirm, me)} ({mergeConfirm.people.join(', ')}) share no matching names. Merge anyway?
+                </Text>
+                <View style={s.sheetBtnRow}>
+                  <Pressable style={s.sheetBtn} onPress={() => setMergeConfirm(null)}>
+                    <Text style={s.sheetBtnText}>Cancel</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[s.sheetBtn, { backgroundColor: '#0095f6' }]}
+                    onPress={() => {
+                      const id = mergeConfirm.id;
+                      setMergeConfirm(null);
+                      setMergeOpen(false);
+                      onMerge(id);
+                    }}
+                  >
+                    <Text style={[s.sheetBtnText, { color: '#ffffff' }]}>Merge anyway</Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : (
+              <>
+                <Text style={s.sheetTitle}>Merge into {displayName}</Text>
+                <Text style={[s.settingsSub, { textAlign: 'center', marginTop: -8 }]}>
+                  Combines both chats & removes overlapping messages
+                </Text>
+                <ScrollView style={{ maxHeight: 320 }}>
+                  {allThreads.filter(t => t.id !== thread.id).map(t => {
+                    const tName = chatTitle(t, me);
+                    const myPeople = new Set(thread.people.map(p => p.toLowerCase()));
+                    const shares = t.people.some(p => myPeople.has(p.toLowerCase()));
+                    const firstAt = t.messages[0]?.at;
+                    const lastAt = t.messages.at(-1)?.at;
+                    const fmt = at => new Date(at).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+                    const range = firstAt && lastAt
+                      ? (fmt(firstAt) === fmt(lastAt) ? fmt(firstAt) : `${fmt(firstAt)} – ${fmt(lastAt)}`)
+                      : '';
+                    return (
+                      <Pressable
+                        key={t.id}
+                        style={s.accountRow}
+                        onPress={() => {
+                          if (!shares) {
+                            setMergeConfirm(t);
+                            return;
+                          }
+                          setMergeOpen(false);
+                          onMerge(t.id);
+                        }}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1, minWidth: 0 }}>
+                          <Avatar name={tName} size={36} />
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={s.accountName} numberOfLines={1}>{tName}</Text>
+                            <Text style={s.settingsSub} numberOfLines={1}>
+                              {t.people.join(', ')}{range ? ` · ${range}` : ''}
+                            </Text>
+                            <Text style={[s.settingsSub, !shares && { color: '#f59e0b' }]} numberOfLines={1}>
+                              {t.messages.length.toLocaleString()} messages{!shares ? ' · Different people' : ''}
+                            </Text>
+                          </View>
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </>
+            )}
+          </Pressable>
+        </Pressable>
       )}
 
       {themes && (

@@ -134,6 +134,7 @@ export async function hashPin(pin) {
 }
 
 const PREF_PREFIXES = ['nick:', 'user:', 'theme:', 'saved:', 'pin:'];
+const PREF_KEYS = new Set(['me', 'hiddenChats', 'merges']);
 const BLOB_PREFIXES = ['avatar:', 'wall:'];
 
 function blobToDataUrl(blob) {
@@ -154,7 +155,7 @@ export async function exportSettings() {
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
     if (!k) continue;
-    if (k === 'me' || PREF_PREFIXES.some(p => k.startsWith(p))) {
+    if (PREF_KEYS.has(k) || PREF_PREFIXES.some(p => k.startsWith(p))) {
       prefs[k] = localStorage.getItem(k);
     }
   }
@@ -183,7 +184,7 @@ export async function importSettings(file) {
   if (!data || data.app !== 'reread') throw new Error('Not a valid Reread backup file.');
   let count = 0;
   for (const [k, v] of Object.entries(data.prefs || {})) {
-    if ((k === 'me' || PREF_PREFIXES.some(p => k.startsWith(p))) && typeof v === 'string') {
+    if ((PREF_KEYS.has(k) || PREF_PREFIXES.some(p => k.startsWith(p))) && typeof v === 'string') {
       localStorage.setItem(k, v);
       count++;
     }
