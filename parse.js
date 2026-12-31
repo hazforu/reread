@@ -438,7 +438,7 @@ export function giphyInfo(raw) {
   if (!raw || typeof raw !== 'string') return null;
   const clean = raw.trim().replace(/^http:\/\//i, 'https://');
   if (!/^https:\/\//i.test(clean)) return null;
-  const isSticker = /\/stickers\b|stickers_/i.test(clean);
+  const isSticker = /\/stickers?\b|stickers?_/i.test(clean);
   const direct = clean.match(/^https:\/\/(?:(?:media\d*|i)\.giphy\.com\/media\/.+|[^/]+\.tenor\.com\/.+)\.(gif|webp|mp4)(?:[?#].*)?$/i)
     || clean.match(/^https:\/\/[^?#]+\.(gif|webp)(?:[?#].*)?$/i);
   if (direct) {

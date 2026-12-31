@@ -32,11 +32,13 @@ Reread opens Instagram JSON exports — from your own account or a friend's copy
 - **Automatic legacy migration** — existing single-account browser data migrates cleanly into your first saved account without losing edits.
 
 ### Smart Cleaning, Merging & Perspective Switching
-- **Name-change-safe notification filter** — removes Instagram notification filler (`liked a message`, `reacted ❤️ to your message`, `sent a reel`, `sent an attachment`, `unsent a message`, `removed a reaction`, story mentions/replies, etc.) even when someone changed their display name, username, or nickname, while preserving real human messages.
-- **Safe manual merging** — merge two or more chats (including **HTML + JSON**) from **Details** or via **long-press multi-select** in the inbox (with participant mismatch warnings, date range preview, smart duplicate removal — 2.5s for JSON↔JSON, 60s for HTML↔JSON preferring exact JSON timestamps — reaction preservation, and **Undo merged chats** in Settings).
+- **Name-change-safe notification filter** — removes Instagram notification filler (`liked a message`, `reacted ❤️ to your message`, `sent a reel`, `sent an attachment`, multiline reel boilerplate captions, `unsent a message`, `removed a reaction`, story mentions/replies, etc.) even when someone changed their display name, username, or nickname, while preserving real human messages.
+- **Collapsed edited messages** — stacks Instagram `(edited)` rows into one clean bubble with a subtle `Edited` label and **Earlier versions** history inside the tap sheet.
+- **HTML timezone alignment** — parses timezone-less Instagram HTML timestamps in Pacific Time (`America/Los_Angeles`, PST/PDT) and auto-aligns offsets when merging HTML + JSON so overlapping messages never duplicate across timezones.
+- **Safe manual merging** — merge two or more chats (including **HTML + JSON**) from **Details** or via **long-press multi-select** in the inbox (with participant mismatch warnings, date range preview, smart duplicate removal — 2.5s for JSON↔JSON, 60s for HTML↔JSON preferring exact JSON timestamps — reaction preservation, and **Undo merges** in Settings).
 - **No unsafe auto-merge** — threads stay keyed by their unique export folder ID so multiple `"Instagram User"` accounts never collide.
 - **Multi-part & cross-ZIP stitching** — colliding `message_1.json` files across merged exports or split ZIPs stitch together instead of overwriting each other.
-- **Perspective switcher (`Which name is you?`)** — flip message sides anytime; 1-on-1 nicknames, `@usernames`, and avatars stay scoped to the other person's perspective (`<threadId>::<otherPerson>`).
+- **Perspective switcher (`Which name is you?`)** — flip message sides anytime with saved avatar previews; ignores `Meta AI` in 1-on-1 DMs and keeps nicknames, `@usernames`, and avatars scoped to the other person's perspective (`<threadId>::<otherPerson>`).
 
 ### Instagram-Style Chat Experience
 - **Dark slate UI** — floating header, pill archive bar, rounded grouped bubbles, emoji reactions, and desktop framing.
@@ -49,20 +51,23 @@ Reread opens Instagram JSON exports — from your own account or a friend's copy
 - **Scroll-preserving infinite history** — loads large chats in smooth chunks without jumping your reading spot when scrolling up.
 
 ### Media, Reels, GIFs & Voice Notes
-- **Borderless reel & post cards** — displays creator handle, reactions, quick open/copy buttons, and tap-to-embed player.
-- **Direct GIF & sticker rendering** — renders Giphy `/gifs/`, `/stickers/`, `/clips/`, `/embed/`, Tenor, direct `.gif`/`.webp`/`.mp4` URLs, and local `m.sticker`/`m.gifs` files directly (borderless & transparent for stickers) with automatic host fallback.
+- **Borderless reel & post cards** — lazy-loaded, cropped live Instagram covers (`IntersectionObserver` + `ResizeObserver`), creator handle, reactions, quick open/copy buttons, and a full-width modal embed player.
+- **Direct GIF & transparent sticker rendering** — renders Giphy `/gifs/`, `/stickers/`, `/clips/`, `/embed/`, Tenor, direct `.gif`/`.webp`/`.mp4` URLs, and local stickers/GIFs with transparent backgrounds (no dark box behind PNG/WebP/GIF stickers) and automatic host fallback.
 - **Custom voice note player** — waveform bars with tap-to-seek, live duration sync, single-track playback (pausing previous audio automatically), and a dedicated **Voice Notes** tab.
+- **Emoji reaction polish** — ensures bare heart reactions render in color (`❤️`) on Android Chrome.
 - **Photos, grids, videos & call logs** — 4-photo grids, missing-file placeholders, audio/missed call bubbles, and a fullscreen media viewer with keyboard arrow navigation.
 - **Swipeable Details tabs** — `Media | Reels | Voice | Links | Saved` with horizontal touch swipe.
 
 ### Search, Lock & Clean Backups
 - **Global & in-chat search** — search chats or message text across every visible thread with highlighted matches, **date filter**, and **`Newest first` / `Oldest first`** sorting.
-- **Export clean backup ZIP** — exports **only visible chats** (removed chats excluded) as cleaned, merged Instagram-format JSON plus all referenced photos, videos, voice notes, GIFs, stickers, avatars, wallpapers, and edits inside `reread-backup.json`. Uses `level: 0` store mode and streams directly to disk on desktop Chrome. Re-importing restores your customizations automatically and lets you merge future exports right on top.
-- **Lightweight Settings Backup / Restore JSON** — export or import nicknames, `@usernames`, themes, pins, stars, avatars, wallpapers, and `me` (portable across accounts).
+- **Export full backup (ZIP)** — exports **only visible chats** (removed chats excluded) as cleaned, merged Instagram-format JSON plus all referenced photos, videos, voice notes, GIFs, stickers, avatars, wallpapers, and edits inside `reread-backup.json`. Uses `level: 0` store mode, live `MB`/`GB` progress, and streams directly to disk on desktop Chrome. Re-importing restores your customizations automatically and lets you merge future exports right on top.
+- **Settings JSON (`Export · Import`)** — lightweight file to export or import nicknames, `@usernames`, themes, pins, stars, avatars, wallpapers, and `me` (portable across accounts).
 - **Per-chat JSON export** — export any single merged chat with grapheme-safe emojis.
 - **4-digit passcode lock** — SHA-256 hashed locally with touch keypad and keyboard support.
 
 ### Mobile & Desktop Polish
+- **Unified loading overlay & fast parsing** — centered blurred spinner card with live progress for opening, adding, merging, undoing merges, restoring backups, removing accounts, and exporting full ZIPs, backed by parallel batch parsing and fast regex guards.
+- **Minimal Settings sheet** — clean, flat, monochrome Settings menu covering account switching, passcode lock, merge undo, hidden chat restore, full ZIP backup, settings JSON, and closing chats.
 - **Installable PWA** — high-res `180×180`, `192×192`, and `512×512` icons, `manifest.json`, and matching `#090b0e` theme/splash colors.
 - **Native-feeling phone UX** — disabled accidental text selection/callouts on UI chrome and long-press rows (while keeping desktop message selection and keyboard focus rings).
 - **Phone Back button navigation** — LIFO `popstate` stack closes overlays, sheets, viewers, and chats in exact order.

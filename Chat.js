@@ -201,6 +201,9 @@ async function copyToClipboard(text) {
   }
 }
 
+const STICKER_URI_RE = /(?:\/stickers?(?:_used)?\/|[?&](?:ep=[^&]*sticker|type=sticker))/i;
+const isStickerUri = u => !!u && (STICKER_URI_RE.test(u) || !!giphyInfo(u)?.isSticker);
+
 function GifCard({ info, link, compact, onOpen, onMenu }) {
   const [src, setSrc] = useState(info.url);
   const [failed, setFailed] = useState(false);
@@ -265,7 +268,7 @@ function GifCard({ info, link, compact, onOpen, onMenu }) {
           objectFit: info.isSticker ? 'contain' : 'cover',
           display: 'block',
           borderRadius: info.isSticker ? 0 : 18,
-          background: info.isSticker ? 'transparent' : '#1a2028',
+          background: 'transparent',
         },
       })}
     </Pressable>
@@ -569,7 +572,7 @@ function Media({ folder, uri, kind, onOpen, onMenu, style, fit, tile, fullscreen
             objectFit: sticker ? 'contain' : 'cover',
             display: 'block',
             borderRadius: sticker ? 0 : 18,
-            background: sticker ? 'transparent' : '#1a2028',
+            background: 'transparent',
           },
         })}
       </Pressable>
@@ -608,7 +611,7 @@ function Media({ folder, uri, kind, onOpen, onMenu, style, fit, tile, fullscreen
   }
   return (
     <Pressable style={fit ? s.wall : { cursor: 'pointer' }} onPress={onOpen} onLongPress={onMenu}>
-      <Image source={{ uri: url }} style={style || s.photo} resizeMode={fit || 'cover'} />
+      <Image source={{ uri: url }} style={[style || s.photo, !tile && !fit && { backgroundColor: 'transparent' }]} resizeMode={fit || 'cover'} />
     </Pressable>
   );
 }
@@ -1175,16 +1178,21 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
                     >
                       {m.photos.length > 0 && (
                         <View style={[m.photos.length > 1 ? s.grid : null, (m.text || m.link || gifs.length > 0) && { marginBottom: 6 }]}>
-                          {m.photos.map((u, k) => (
-                            <Media
-                              key={`${u}-${k}`}
-                              folder={folder}
-                              uri={u}
-                              style={m.photos.length > 1 ? s.tile : s.photo}
-                              onOpen={() => setFull({ list: m.photos.map(p => ({ u: p, kind: 'photo' })), k })}
-                              onMenu={openMenu}
-                            />
-                          ))}
+                          {m.photos.map((u, k) => {
+                            const asSticker = m.photos.length === 1 && isStickerUri(u);
+                            return (
+                              <Media
+                                key={`${u}-${k}`}
+                                folder={folder}
+                                uri={u}
+                                kind={asSticker ? 'gif' : 'photo'}
+                                sticker={asSticker}
+                                style={m.photos.length > 1 ? s.tile : s.photo}
+                                onOpen={() => setFull({ list: m.photos.map(p => ({ u: p, kind: isStickerUri(p) ? 'gif' : 'photo' })), k })}
+                                onMenu={openMenu}
+                              />
+                            );
+                          })}
                         </View>
                       )}
                       {gifs.map((u, k) => (
@@ -1193,6 +1201,7 @@ export default function Chat({ thread, folder, me, wsId = 'default', back, initi
                             folder={folder}
                             uri={u}
                             kind="gif"
+                            sticker={isStickerUri(u)}
                             onOpen={() => setFull({ list: gifs.map(g => ({ u: g, kind: 'gif' })), k })}
                             onMenu={openMenu}
                           />

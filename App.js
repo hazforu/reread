@@ -115,6 +115,22 @@ function HighlightText({ text, query, style, inline }) {
   return inline ? body : <Text style={style} numberOfLines={2}>{body}</Text>;
 }
 
+function AccountOptionRow({ name, sub, active, avatarKey, onPress }) {
+  const [avatar] = useSaved(avatarKey || '');
+  return (
+    <Pressable style={[s.accountRow, active && s.accountRowOn]} onPress={onPress}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <Avatar uri={avatar} name={name} size={36} />
+        <View>
+          <Text style={s.accountName}>{name}</Text>
+          <Text style={s.settingsSub}>{sub}</Text>
+        </View>
+      </View>
+      {active && <Icon name="check" size={18} color="#0095f6" strokeWidth={2.5} />}
+    </Pressable>
+  );
+}
+
 function NoteBubble({ thread, me, wsId, onPress }) {
   const [avatar] = useSaved(wsKey('avatar:' + profileKey(thread, me), wsId));
   const name = chatTitle(thread, me, wsId);
@@ -1211,26 +1227,27 @@ export default function App() {
                   const sub = name === topPerson && total > 1
                     ? `In ${count} of ${total} chats · Likely you`
                     : `In ${count} of ${total} ${total === 1 ? 'chat' : 'chats'}`;
+                  const pair = name.toLowerCase() !== 'instagram user'
+                    ? visibleThreads.find(t => {
+                      const humans = realPeople(t.people);
+                      return humans.length === 2 && humans.includes(name);
+                    })
+                    : null;
+                  const avatarKey = pair ? wsKey(`avatar:${pair.id}::${name}`, wsId) : '';
                   return (
-                    <Pressable
+                    <AccountOptionRow
                       key={name}
-                      style={[s.accountRow, active && s.accountRowOn]}
+                      name={name}
+                      sub={sub}
+                      active={active}
+                      avatarKey={avatarKey}
                       onPress={() => {
                         localStorage.setItem(k('me'), name);
                         setData({ ...data, me: name });
                         setRev(r => r + 1);
                         setPicker(false);
                       }}
-                    >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                        <Avatar name={name} size={36} />
-                        <View>
-                          <Text style={s.accountName}>{name}</Text>
-                          <Text style={s.settingsSub}>{sub}</Text>
-                        </View>
-                      </View>
-                      {active && <Icon name="check" size={18} color="#0095f6" strokeWidth={2.5} />}
-                    </Pressable>
+                    />
                   );
                 })}
               </ScrollView>
@@ -1239,105 +1256,112 @@ export default function App() {
         )}
         {settingsOpen && (
           <Pressable style={s.pickerBackdrop} onPress={() => setSettingsOpen(false)}>
-            <Pressable style={[s.sheet, { gap: 10 }]} onPress={e => e?.stopPropagation?.()}>
-              <View style={s.sheetHandle} />
-              <Text style={s.sheetTitle}>Settings</Text>
-              <Text style={s.settingsGroupLabel}>ACCOUNT</Text>
-              <View style={s.settingsCard}>
-                <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setWsSwitcher(true); }}>
-                  <View style={s.settingsIcon}><Icon name="person" size={18} color="#0095f6" /></View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={s.settingsTitle} numberOfLines={1}>{activeWs?.name || 'Saved Account'}</Text>
-                    <Text style={s.settingsSub}>Switch or rename</Text>
-                  </View>
-                  <Icon name="chevronRight" size={16} color="#5e6775" />
-                </Pressable>
-                <View style={s.settingsDivider} />
-                <View style={s.settingsRow}>
-                  <Pressable
-                    style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, minWidth: 0 }}
-                    onPress={() => { setSettingsOpen(false); setPinSetup(true); }}
-                  >
-                    <View style={s.settingsIcon}><Icon name="lock" size={18} color="#f3f5f7" /></View>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={s.settingsTitle}>Passcode lock</Text>
-                      <Text style={s.settingsSub}>{pinHash ? 'On · Tap to change' : 'Off'}</Text>
-                    </View>
-                  </Pressable>
-                  {pinHash ? (
-                    <View style={{ flexDirection: 'row', gap: 6 }}>
-                      <Pressable style={s.settingsMiniBtn} onPress={() => { setSettingsOpen(false); setLocked(true); }}>
-                        <Text style={[s.settingsMiniText, { color: '#0095f6' }]}>Lock</Text>
-                      </Pressable>
-                      <Pressable style={s.settingsMiniBtn} onPress={removePin}>
-                        <Text style={[s.settingsMiniText, { color: '#ff6b6b' }]}>Off</Text>
-                      </Pressable>
-                    </View>
-                  ) : (
-                    <Icon name="chevronRight" size={16} color="#5e6775" />
-                  )}
+            <Pressable style={[s.sheet, { gap: 0, paddingHorizontal: 20, paddingBottom: 18 }]} onPress={e => e?.stopPropagation?.()}>
+              <View style={[s.sheetHandle, { marginBottom: 10 }]} />
+              <Text style={[s.sheetTitle, { marginBottom: 8 }]}>Settings</Text>
+
+              <Pressable style={s.settingsRow} onPress={() => { setSettingsOpen(false); setWsSwitcher(true); }}>
+                <View style={s.settingsLeft}>
+                  <Icon name="person" size={19} color="#b4bac4" />
+                  <Text style={s.settingsTitle}>Account</Text>
                 </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text style={s.settingsVal} numberOfLines={1}>{activeWs?.name || 'Saved'}</Text>
+                  <Icon name="chevronRight" size={16} color="#5e6775" />
+                </View>
+              </Pressable>
+
+              <View style={s.settingsRow}>
+                <Pressable style={s.settingsLeft} onPress={() => { setSettingsOpen(false); setPinSetup(true); }}>
+                  <Icon name="lock" size={19} color="#b4bac4" />
+                  <Text style={s.settingsTitle}>Passcode lock</Text>
+                </Pressable>
+                {pinHash ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <Pressable onPress={() => { setSettingsOpen(false); setLocked(true); }}>
+                      <Text style={[s.settingsLink, { color: '#0095f6' }]}>Lock</Text>
+                    </Pressable>
+                    <Text style={{ color: '#474f5c' }}>·</Text>
+                    <Pressable onPress={removePin}>
+                      <Text style={[s.settingsLink, { color: '#8f98a6' }]}>Off</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <Pressable onPress={() => { setSettingsOpen(false); setPinSetup(true); }} style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Text style={s.settingsVal}>Off</Text>
+                    <Icon name="chevronRight" size={16} color="#5e6775" />
+                  </Pressable>
+                )}
               </View>
 
               {(merges.length > 0 || hidden.length > 0) && (
                 <>
-                  <Text style={s.settingsGroupLabel}>CHATS</Text>
-                  <View style={s.settingsCard}>
-                    {merges.length > 0 && (
-                      <Pressable style={s.settingsRow} onPress={undoMerges}>
-                        <View style={s.settingsIcon}><Icon name="link" size={17} color="#f59e0b" /></View>
-                        <View style={{ flex: 1 }}>
-                          <Text style={s.settingsTitle}>Undo merges</Text>
-                          <Text style={s.settingsSub}>{merges.length} merged {merges.length === 1 ? 'chat' : 'chats'}</Text>
-                        </View>
+                  <View style={s.settingsSep} />
+                  {merges.length > 0 && (
+                    <Pressable style={s.settingsRow} onPress={undoMerges}>
+                      <View style={s.settingsLeft}>
+                        <Icon name="link" size={19} color="#b4bac4" />
+                        <Text style={s.settingsTitle}>Undo merges</Text>
+                      </View>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Text style={s.settingsVal}>{merges.length}</Text>
                         <Icon name="chevronRight" size={16} color="#5e6775" />
-                      </Pressable>
-                    )}
-                    {merges.length > 0 && hidden.length > 0 && <View style={s.settingsDivider} />}
-                    {hidden.length > 0 && (
-                      <Pressable style={s.settingsRow} onPress={restoreHidden}>
-                        <View style={s.settingsIcon}><Icon name="back" size={17} color="#0095f6" /></View>
-                        <View style={{ flex: 1 }}>
-                          <Text style={s.settingsTitle}>Restore hidden chats</Text>
-                          <Text style={s.settingsSub}>{hidden.length} hidden</Text>
-                        </View>
+                      </View>
+                    </Pressable>
+                  )}
+                  {hidden.length > 0 && (
+                    <Pressable style={s.settingsRow} onPress={restoreHidden}>
+                      <View style={s.settingsLeft}>
+                        <Icon name="back" size={19} color="#b4bac4" />
+                        <Text style={s.settingsTitle}>Restore hidden chats</Text>
+                      </View>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Text style={s.settingsVal}>{hidden.length}</Text>
                         <Icon name="chevronRight" size={16} color="#5e6775" />
-                      </Pressable>
-                    )}
-                  </View>
+                      </View>
+                    </Pressable>
+                  )}
                 </>
               )}
 
-              <Text style={s.settingsGroupLabel}>BACKUP</Text>
-              <View style={s.settingsCard}>
-                <Pressable style={s.settingsRow} onPress={handleCleanZip} disabled={exportingZip}>
-                  <View style={s.settingsIcon}><Icon name="zip" size={18} color="#34d399" /></View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={s.settingsTitle}>{exportingZip ? 'Exporting full ZIP…' : 'Export full backup ZIP'}</Text>
-                    <Text style={s.settingsSub}>Visible chats, photos, videos, voice & edits</Text>
-                  </View>
+              <View style={s.settingsSep} />
+
+              <Pressable style={s.settingsRow} onPress={handleCleanZip} disabled={exportingZip}>
+                <View style={s.settingsLeft}>
+                  <Icon name="zip" size={19} color="#b4bac4" />
+                  <Text style={s.settingsTitle}>{exportingZip ? 'Exporting backup…' : 'Export full backup'}</Text>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text style={s.settingsVal}>ZIP</Text>
                   <Icon name="chevronRight" size={16} color="#5e6775" />
-                </Pressable>
-                <View style={s.settingsDivider} />
-                <View style={s.settingsPillRow}>
-                  <Pressable style={s.settingsPill} onPress={handleBackup}>
-                    <Icon name="download" size={14} color="#d7dce4" />
-                    <Text style={s.settingsPillText}>Backup JSON</Text>
+                </View>
+              </Pressable>
+
+              <View style={s.settingsRow}>
+                <View style={s.settingsLeft}>
+                  <Icon name="download" size={19} color="#b4bac4" />
+                  <Text style={s.settingsTitle}>Settings JSON</Text>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <Pressable onPress={handleBackup}>
+                    <Text style={s.settingsLink}>Export</Text>
                   </Pressable>
-                  <Pressable style={s.settingsPill} onPress={handleRestore}>
-                    <Icon name="upload" size={14} color="#d7dce4" />
-                    <Text style={s.settingsPillText}>Restore JSON</Text>
+                  <Text style={{ color: '#474f5c' }}>·</Text>
+                  <Pressable onPress={handleRestore}>
+                    <Text style={s.settingsLink}>Import</Text>
                   </Pressable>
                 </View>
               </View>
 
+              <View style={s.settingsSep} />
+
               <Pressable
-                style={s.settingsCloseBtn}
+                style={s.settingsRow}
                 onPress={() => { setSettingsOpen(false); setOpen(null); setData(null); setQuery(''); setSearchDate(''); setSelectedIds(new Set()); setPendingWsId(''); setStatus(''); }}
               >
-                <Icon name="close" size={15} color="#ff6b6b" />
-                <Text style={[s.settingsTitle, { color: '#ff6b6b', fontSize: 13.5, fontWeight: '600' }]}>Close current chats</Text>
+                <Text style={[s.settingsTitle, { color: '#ef6a6a' }]}>Close chats</Text>
               </Pressable>
+
               {!!settingsMsg && <Text style={s.settingsNote}>{settingsMsg}</Text>}
             </Pressable>
           </Pressable>
