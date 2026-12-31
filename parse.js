@@ -5,15 +5,11 @@ export function fix(s) {
   } catch { return s; }
 }
 
-const SKIP_RE = /^(liked a message\.?|reacted .+ to (?:your|a) message\.?)$/i;
-const AUTO_ATTACH_RE = /sent an? (attachment|reel|post|photo|video|audio|voice message|gif|clip|story)\.?$/i;
+const SKIP_RE = /^(liked a message\.?|reacted .+ to (?:your|a) message\.?|an?\s+attachment\.?)$/i;
+const AUTO_ATTACH_RE = /^(?:(?:.+?\s+)?sent(?:\s+an?)?\s+(?:attachment|attachments|reel|reels|post|posts|photo|photos|video|videos|audio|audio clip|voice message|gif|gifs|clip|clips|sticker|stickers|story|stories|note|live video|profile|page|location)|shared(?:\s+an?)?\s+(?:attachment|reel|post|story|clip|video|photo|link|profile))\.?$/i;
 const SYSTEM_RE = /^(?:.+ (?:changed the theme|set the nickname|cleared the nickname|changed the (?:chat|group) (?:photo|name)|named the group|added .+ to the group|removed .+ from the group|left the group|turned (?:on|off) disappearing messages|started (?:a |an )?(?:audio |video )?(?:call|chat)|ended the (?:audio |video )?(?:call|chat)|missed (?:a |an )?(?:audio |video )?(?:call|chat))|(?:audio|video) (?:call|chat) ended|you started (?:a |an )?(?:audio |video )?(?:call|chat)|you missed (?:a |an )?(?:audio |video )?(?:call|chat))/i;
 
-function canonicalThreadKey(name, people) {
-  const unique = [...new Set(people.filter(Boolean))];
-  if (unique.length === 2) {
-    return 'dm:' + unique.map(p => p.toLowerCase().trim()).sort().join('|');
-  }
+function canonicalThreadKey(name) {
   const start = name.lastIndexOf('messages/');
   const end = name.lastIndexOf('/');
   return start >= 0 ? name.slice(start, end) : name.slice(0, end);
@@ -60,7 +56,7 @@ export async function readExport(folder, mergePairs = []) {
     } catch { continue; }
     if (!data || !Array.isArray(data.messages)) continue;
     const people = (data.participants || []).map(p => fix(p.name)).filter(Boolean);
-    const id = canonicalThreadKey(name, people);
+    const id = canonicalThreadKey(name);
     const t = threads[id] || (threads[id] = {
       id,
       title: fix(data.title) || 'Unknown',
@@ -82,7 +78,7 @@ export async function readExport(folder, mergePairs = []) {
       const hasMedia = photos.length > 0 || videos.length > 0 || audio.length > 0 || gifs.length > 0;
       const reactions = (m.reactions || []).map(r => fix(r.reaction)).join('');
 
-      if (!hasMedia && !link && callDuration === null && SKIP_RE.test(rawText)) continue;
+      if (!hasMedia && !link && callDuration === null && (SKIP_RE.test(rawText) || AUTO_ATTACH_RE.test(rawText))) continue;
 
       let text = rawText;
       if ((link || hasMedia || callDuration !== null) && AUTO_ATTACH_RE.test(text)) text = '';

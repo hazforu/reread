@@ -333,6 +333,11 @@ export default function App() {
     setSettingsMsg('Merged chats split back apart');
   };
 
+  const clearSaved = async () => {
+    await save('folder', null).catch(() => {});
+    setPrevious(null);
+  };
+
   const read = async (root, merge = false) => {
     setStatus(merge ? 'Adding chats…' : 'Reading your chats…');
     await applyFolder(await openFolder(root), merge);
@@ -354,7 +359,10 @@ export default function App() {
     const merge = !!data;
     if (window.showDirectoryPicker) {
       const root = await window.showDirectoryPicker();
-      if (!merge) await save('folder', root);
+      if (!merge) {
+        await save('folder', root).catch(() => {});
+        setPrevious(root);
+      }
       await read(root, merge);
       return;
     }
@@ -366,16 +374,60 @@ export default function App() {
 
   const chooseZip = guard(async () => {
     const merge = !!data;
+    if (window.showOpenFilePicker) {
+      try {
+        const handles = await window.showOpenFilePicker({
+          multiple: true,
+          types: [{ description: 'ZIP archives', accept: { 'application/zip': ['.zip'] } }],
+        });
+        if (!handles?.length) return;
+        const files = await Promise.all(handles.map(h => h.getFile()));
+        if (!merge) {
+          const entry = { kind: 'zips', name: handles.length === 1 ? handles[0].name : `${handles.length} ZIP files`, handles };
+          await save('folder', entry).catch(() => {});
+          setPrevious(entry);
+        }
+        setStatus(merge ? 'Adding ZIP archive…' : 'Opening ZIP archive…');
+        await applyFolder(await openZips(files), merge);
+        return;
+      } catch (e) {
+        if (e.name === 'AbortError') return;
+      }
+    }
     const list = await pickFiles({ accept: '.zip,application/zip' });
     if (!list) return;
     setStatus(merge ? 'Adding ZIP archive…' : 'Opening ZIP archive…');
     await applyFolder(await openZips(list), merge);
   });
 
-  const reopen = guard(async () => {
-    if (await previous.requestPermission({ mode: 'read' }) === 'granted') await read(previous);
-    else setStatus('Folder permission was denied.');
-  });
+  const reopen = async () => {
+    if (!previous) return;
+    try {
+      if (previous.kind === 'zips' && Array.isArray(previous.handles)) {
+        const files = [];
+        for (const h of previous.handles) {
+          if (await h.requestPermission({ mode: 'read' }) !== 'granted') {
+            setStatus('File permission was denied.');
+            return;
+          }
+          files.push(await h.getFile());
+        }
+        setStatus('Opening ZIP archive…');
+        await applyFolder(await openZips(files));
+        return;
+      }
+      if (await previous.requestPermission({ mode: 'read' }) === 'granted') await read(previous);
+      else setStatus('Folder permission was denied.');
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      if (e.name === 'NotFoundError' || e.name === 'InvalidStateError' || e.name === 'TypeError') {
+        await clearSaved();
+        setStatus('That file or folder was moved or deleted. Pick it again.');
+        return;
+      }
+      setStatus('Could not open the export. ' + e.message);
+    }
+  };
 
   const handleBackup = async () => {
     try {
@@ -510,9 +562,15 @@ export default function App() {
             <Text style={s.secondaryBtnText}>Import ZIP file(s)</Text>
           </Pressable>
           {previous && (
-            <Pressable style={s.secondaryBtn} onPress={reopen}>
-              <Text style={s.secondaryBtnText}>Reopen {previous.name}</Text>
-            </Pressable>
+            <View style={{ flexDirection: 'row', gap: 8, width: '100%', maxWidth: 320 }}>
+              <Pressable style={[s.secondaryBtn, { flex: 1, maxWidth: 'none' }]} onPress={reopen}>
+                <Icon name={previous.kind === 'zips' ? 'zip' : 'folder'} size={17} color="#f3f5f7" />
+                <Text style={[s.secondaryBtnText, { flexShrink: 1 }]} numberOfLines={1}>Reopen {previous.name}</Text>
+              </Pressable>
+              <Pressable style={[s.secondaryBtn, { width: 46, paddingHorizontal: 0, maxWidth: 46 }]} onPress={clearSaved}>
+                <Icon name="close" size={17} color="#8f98a6" />
+              </Pressable>
+            </View>
           )}
         </View>
         {!!status && (
